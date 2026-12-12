@@ -1,0 +1,1503 @@
+package com.reka.modesl
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.app.Dialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.RelativeSizeSpan
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.snackbar.Snackbar
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URL
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var store: Store
+    private lateinit var router: Router
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var scripts: ScriptManager
+
+    private lateinit var root: View
+    private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var webHolder: FrameLayout
+    private lateinit var startPage: View
+    private lateinit var startBox: LinearLayout
+    private lateinit var address: EditText
+    private lateinit var lock: ImageView
+    private lateinit var progress: LinearProgressIndicator
+    private lateinit var btnReload: ImageButton
+    private lateinit var btnBack: ImageButton
+    private lateinit var btnForward: ImageButton
+    private lateinit var findBar: View
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
+
+    private val tabs = mutableListOf<Tab>()
+    private lateinit var cur: Tab
+    private var route = Route.DIRECT
+
+    @Volatile private var adBlockOn = true
+
+    private var customView: View? = null
+    private var customCb: WebChromeClient.CustomViewCallback? = null
+
+    private var tts: TextToSpeech? = null
+    private var speaking = false
+    private var libSection = 0
+
+    private var filePathCb: ValueCallback<Array<Uri>>? = null
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val cb = filePathCb
+        filePathCb = null
+        cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+    }
+
+    private var pendingDownload: (() -> Unit)? = null
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val p = pendingDownload
+        pendingDownload = null
+        if (ok) p?.invoke() else snack("Izin penyimpanan ditolak")
+    }
+
+    private val baseUa: String by lazy {
+        WebSettings.getDefaultUserAgent(this).replace("; wv", "").replace(" Version/4.0", "")
+    }
+
+    // ============================================================ Siklus hidup
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        prefs = Prefs(this)
+        AppCompatDelegate.setDefaultNightMode(nightMode())
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setContentView(R.layout.activity_main)
+
+        store = Store(this)
+        router = Router(store, prefs)
+        scripts = ScriptManager(store)
+        adBlockOn = prefs.adBlock
+
+        bindViews()
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val ctl = WindowCompat.getInsetsController(window, window.decorView)
+        ctl.isAppearanceLightStatusBars = !night
+        ctl.isAppearanceLightNavigationBars = !night
+
+        thread { AdBlocker.load(applicationContext) }
+        setupBars()
+        setupFind()
+        setupBack()
+        restoreTabs()
+        openFromIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFromIntent(intent)
+    }
+
+    override fun onPause() {
+        saveSession()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        tabs.forEach { it.web.destroy() }
+        super.onDestroy()
+    }
+
+    private fun nightMode(): Int = when (prefs.theme) {
+        1 -> AppCompatDelegate.MODE_NIGHT_NO
+        2 -> AppCompatDelegate.MODE_NIGHT_YES
+        else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+    }
+
+    private fun bindViews() {
+        root = findViewById(R.id.root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            insets
+        }
+        swipe = findViewById(R.id.swipe)
+        webHolder = findViewById(R.id.web_holder)
+        startPage = findViewById(R.id.start)
+        startBox = findViewById(R.id.start_box)
+        address = findViewById(R.id.address)
+        lock = findViewById(R.id.lock)
+        progress = findViewById(R.id.progress)
+        btnReload = findViewById(R.id.btn_reload)
+        btnBack = findViewById(R.id.btn_back)
+        btnForward = findViewById(R.id.btn_forward)
+        findBar = findViewById(R.id.findbar)
+        findInput = findViewById(R.id.find_input)
+        findCount = findViewById(R.id.find_count)
+    }
+
+    private fun setupBack() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> hideCustom()
+                    findBar.visibility == View.VISIBLE -> closeFind()
+                    !cur.isStart && cur.web.canGoBack() -> cur.web.goBack()
+                    tabs.size > 1 -> closeTab(cur)
+                    else -> finish()
+                }
+            }
+        })
+    }
+
+    // ============================================================ Tab
+
+    private fun newTab(select: Boolean = true): Tab {
+        val web = WebView(this)
+        val t = Tab(web)
+        configure(t)
+        tabs.add(t)
+        if (select) selectTab(t)
+        return t
+    }
+
+    private fun restoreTabs() {
+        val (urls, idx) = store.session()
+        if (urls.isEmpty()) {
+            newTab()
+            return
+        }
+        urls.forEach { u ->
+            val t = newTab(select = false)
+            t.url = u
+            t.isStart = u.isEmpty()
+        }
+        selectTab(tabs[idx.coerceIn(0, tabs.size - 1)])
+    }
+
+    private fun saveSession() {
+        if (tabs.isEmpty() || !::cur.isInitialized) return
+        store.saveSession(tabs.map { if (it.isStart) "" else it.url }, tabs.indexOf(cur).coerceAtLeast(0))
+    }
+
+    private fun selectTab(t: Tab) {
+        if (::cur.isInitialized && cur !== t && tabs.contains(cur)) snapshot(cur)
+        cur = t
+        if (!t.loaded && !t.isStart && t.url.isNotEmpty()) {
+            go(t, t.url)
+        }
+        showCurrent()
+        if (!t.isStart && t.loaded) {
+            withRoute(router.routeFor(Uri.parse(t.url).host)) { }
+        }
+    }
+
+    private fun closeTab(t: Tab) {
+        val i = tabs.indexOf(t)
+        if (i < 0) return
+        tabs.removeAt(i)
+        t.web.stopLoading()
+        (t.web.parent as? ViewGroup)?.removeView(t.web)
+        t.web.destroy()
+        if (tabs.isEmpty()) {
+            newTab()
+        } else if (t === cur) {
+            selectTab(tabs[minOf(i, tabs.size - 1)])
+        }
+    }
+
+    private fun openInNewTab(url: String, select: Boolean = true) {
+        val t = newTab(select)
+        go(t, url)
+    }
+
+    private fun snapshot(t: Tab) {
+        if (t.isStart || t.web.width <= 0 || t.web.height <= 0) return
+        try {
+            val bmp = Bitmap.createBitmap(t.web.width / 2, t.web.height / 2, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.scale(0.5f, 0.5f)
+            t.web.draw(c)
+            t.thumb = bmp
+        } catch (e: Throwable) {
+            /* abaikan */
+        }
+    }
+
+    private fun showCurrent() {
+        webHolder.removeAllViews()
+        if (cur.isStart) {
+            swipe.visibility = View.GONE
+            startPage.visibility = View.VISIBLE
+            buildStart()
+        } else {
+            startPage.visibility = View.GONE
+            swipe.visibility = View.VISIBLE
+            (cur.web.parent as? ViewGroup)?.removeView(cur.web)
+            webHolder.addView(cur.web)
+        }
+        progress.visibility = if (cur.loading) View.VISIBLE else View.INVISIBLE
+        updateReloadIcon()
+        updateAddress()
+        updateNav()
+    }
+
+    private fun showTabs() {
+        snapshot(cur)
+        val d = Dialog(this, R.style.Theme_ModeSL_Full)
+        val v = layoutInflater.inflate(R.layout.dialog_tabs, null)
+        d.setContentView(v)
+        d.window?.let { w ->
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(v) { view, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(b.left, b.top, b.right, b.bottom)
+            insets
+        }
+        val list = v.findViewById<RecyclerView>(R.id.tabs_list)
+        val count = v.findViewById<TextView>(R.id.tabs_count)
+        fun updateCount() { count.text = "${tabs.size} Tab" }
+        lateinit var adapter: TabAdapter
+        adapter = TabAdapter(tabs, { cur }, { t -> selectTab(t); d.dismiss() }, { t ->
+            closeTab(t)
+            updateCount()
+            adapter.notifyDataSetChanged()
+        })
+        list.layoutManager = GridLayoutManager(this, 2)
+        list.adapter = adapter
+        updateCount()
+        v.findViewById<View>(R.id.tabs_add).setOnClickListener {
+            newTab()
+            d.dismiss()
+            address.requestFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(address, 0)
+        }
+        v.findViewById<View>(R.id.tabs_done).setOnClickListener { d.dismiss() }
+        d.show()
+    }
+
+    // ============================================================ WebView
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configure(t: Tab) {
+        val web = t.web
+        web.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            setGeolocationEnabled(false)
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
+            mixedContentMode = if (prefs.httpsOnly) WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            textZoom = prefs.textZoom
+            userAgentString = baseUa
+        }
+        applyDark(web)
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        web.webViewClient = TabClient(t)
+        web.webChromeClient = TabChrome(t)
+        web.setDownloadListener { url, ua, cd, mime, _ -> download(url, ua, cd, mime) }
+        web.setOnLongClickListener { onLongPress(web) }
+        web.setFindListener { ord, total, _ ->
+            findCount.text = if (total == 0) "0" else "${ord + 1}/$total"
+        }
+        syncRtc(t)
+    }
+
+    private fun applyDark(web: WebView) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, prefs.darkPages)
+        }
+    }
+
+    private inner class TabClient(private val t: Tab) : WebViewClient() {
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (adBlockOn && AdBlocker.isBlocked(request.url.host)) {
+                AdBlocker.blockedCount.incrementAndGet()
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            return null
+        }
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val u = request.url
+            val scheme = u.scheme ?: return true
+            when (scheme) {
+                "http", "https" -> { /* lanjut */ }
+                "tel", "mailto", "sms" -> { openExternal(u); return true }
+                else -> return true
+            }
+            if (!request.isForMainFrame) return false
+            val host = u.host
+            if (router.isBlockPage(host)) {
+                tryProxyFallback(t)
+                return true
+            }
+            if (scheme == "http" && prefs.httpsOnly) {
+                go(t, u.buildUpon().scheme("https").build().toString())
+                return true
+            }
+            if (request.method == "GET" && router.routeFor(host) != route) {
+                go(t, u.toString())
+                return true
+            }
+            t.errorUrl = null
+            t.pendingUrl = u.toString()
+            return false
+        }
+
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            t.loading = true
+            t.loaded = true
+            armWatchdog(t, url)
+            if (url != t.errorUrl) t.errorUrl = null
+            if (!t.isError) t.url = url
+            if (t === cur) {
+                progress.visibility = View.VISIBLE
+                progress.setProgressCompat(5, false)
+                updateReloadIcon()
+                updateAddress()
+            }
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            injectAll(t, true)
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (!t.isError) t.url = url
+            if (t === cur) {
+                updateAddress()
+                updateNav()
+            }
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            t.loading = false
+            t.title = view.title ?: ""
+            if (t === cur) {
+                progress.visibility = View.INVISIBLE
+                updateReloadIcon()
+                updateNav()
+            }
+            disarmWatchdog(t)
+            if (t.isError) return
+            checkBlockedContent(t, url)
+            injectAll(t, true)
+            injectAll(t, false)
+            if (!t.isStart && url.startsWith("http")) {
+                store.addVisit(t.title.ifEmpty { Uri.parse(url).host ?: url }, url)
+            }
+        }
+
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            handler.cancel()
+            val errHost = Uri.parse(error.url).host
+            val pageHost = Uri.parse(t.pendingUrl ?: t.url).host
+            if (router.norm(errHost) != router.norm(pageHost)) return
+            if (route == Route.DIRECT && tryProxyFallback(t)) return
+            snack("Sertifikat situs tidak valid. Koneksi diblokir.")
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+            if (!request.isForMainFrame) return
+            val code = errorResponse.statusCode
+            if (code !in BLOCK_STATUS) return
+            if (route == Route.DIRECT && tryProxyFallback(t)) return
+            if (route == Route.PROXY && t.retried) router.forget(request.url.host)
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!request.isForMainFrame) return
+            disarmWatchdog(t)
+            val code = error.errorCode
+            val blockLike = code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT ||
+                code == ERROR_IO || code == ERROR_FAILED_SSL_HANDSHAKE || code == ERROR_UNKNOWN ||
+                code == ERROR_REDIRECT_LOOP || code == ERROR_PROXY_AUTHENTICATION
+            if (route == Route.DIRECT && blockLike && tryProxyFallback(t)) return
+            val failing = request.url.toString()
+            if (route == Route.PROXY && t.retried) router.forget(request.url.host)
+            t.errorUrl = failing
+            val msg = if (route == Route.PROXY)
+                "Gagal lewat proxy. Pastikan Orbot atau proxy Anda tersambung (Pengaturan → Akses otomatis)."
+            else
+                "Periksa koneksi internet. Bila situs diblokir, atur proxy di Pengaturan → Akses otomatis."
+            view.loadDataWithBaseURL(failing, errorHtml(failing, msg), "text/html", "utf-8", failing)
+        }
+    }
+
+    private inner class TabChrome(private val t: Tab) : WebChromeClient() {
+
+        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+            if (t === cur) progress.setProgressCompat(newProgress, true)
+        }
+
+        override fun onReceivedTitle(view: WebView?, title: String?) {
+            t.title = title ?: ""
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+            callback.invoke(origin, false, false)
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest) {
+            request.deny()
+        }
+
+        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            if (!isUserGesture) return false
+            val nt = newTab()
+            nt.isStart = false
+            nt.loaded = true
+            showCurrent()
+            val transport = resultMsg.obj as WebView.WebViewTransport
+            transport.webView = nt.web
+            resultMsg.sendToTarget()
+            return true
+        }
+
+        override fun onCloseWindow(window: WebView?) {
+            tabs.firstOrNull { it.web === window }?.let { closeTab(it) }
+        }
+
+        override fun onShowFileChooser(
+            webView: WebView, filePathCallback: ValueCallback<Array<Uri>>, params: FileChooserParams
+        ): Boolean {
+            filePathCb?.onReceiveValue(null)
+            filePathCb = filePathCallback
+            return try {
+                picker.launch(params.createIntent())
+                true
+            } catch (e: Exception) {
+                filePathCb = null
+                false
+            }
+        }
+
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            if (customView != null) {
+                callback.onCustomViewHidden()
+                return
+            }
+            customView = view
+            customCb = callback
+            (window.decorView as FrameLayout).addView(
+                view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
+
+        override fun onHideCustomView() {
+            hideCustom()
+        }
+    }
+
+    private fun hideCustom() {
+        val v = customView ?: return
+        (window.decorView as FrameLayout).removeView(v)
+        customView = null
+        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        customCb?.onCustomViewHidden()
+        customCb = null
+    }
+
+    private fun errorHtml(url: String, msg: String): String {
+        val safe = TextUtils.htmlEncode(url)
+        return "<html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" +
+            "body{font-family:sans-serif;margin:0;padding:48px 28px;color:#222;background:#f2f2f7}" +
+            "@media(prefers-color-scheme:dark){body{background:#000;color:#eee}}" +
+            "h2{margin-top:0}a{display:inline-block;margin-top:18px;padding:12px 22px;border-radius:12px;" +
+            "background:#007aff;color:#fff;text-decoration:none}</style></head><body>" +
+            "<h2>Tidak dapat membuka halaman</h2><p>" + TextUtils.htmlEncode(msg) + "</p><p>" + safe + "</p>" +
+            "<a href=\"" + safe + "\">Coba lagi</a></body></html>"
+    }
+
+    // ============================================================ Akses otomatis (rute)
+
+    private fun headers(): Map<String, String> =
+        if (prefs.sendDnt) mapOf("Sec-GPC" to "1", "DNT" to "1") else emptyMap()
+
+    /** Muat URL di tab dengan rute (langsung/proxy) yang sesuai aturan situs. */
+    private fun go(t: Tab, url: String) {
+        t.pendingUrl = url
+        t.errorUrl = null
+        t.isStart = false
+        t.loaded = true
+        t.url = url
+        if (t === cur) showCurrent()
+        val r = router.routeFor(Uri.parse(url).host)
+        withRoute(r) { t.web.loadUrl(url, headers()) }
+    }
+
+    private fun withRoute(r: Route, then: () -> Unit) {
+        if (r == route || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            then()
+            return
+        }
+        val exec = ContextCompat.getMainExecutor(this)
+        if (r == Route.PROXY) {
+            // Tanpa aturan DIRECT: bila proxy mati, koneksi gagal (tidak bocor ke IP asli).
+            val cfg = ProxyConfig.Builder().addProxyRule(prefs.proxyUrl).build()
+            ProxyController.getInstance().setProxyOverride(cfg, exec) {
+                route = Route.PROXY
+                tabs.forEach { syncRtc(it) }
+                updateAddress()
+                then()
+            }
+        } else {
+            ProxyController.getInstance().clearProxyOverride(exec) {
+                route = Route.DIRECT
+                tabs.forEach { syncRtc(it) }
+                updateAddress()
+                then()
+            }
+        }
+    }
+
+    /** Bila halaman menggantung (koneksi di-drop diam-diam) tanpa kemajuan, coba lewat proxy. */
+    private fun armWatchdog(t: Tab, url: String) {
+        disarmWatchdog(t)
+        val host = Uri.parse(url).host ?: return
+        if (route != Route.DIRECT || t.retried || !router.canLearn(host)) return
+        val r = Runnable {
+            if (t.loading && !t.isError && t.web.progress < 40) tryProxyFallback(t)
+        }
+        t.watchdog = r
+        ui.postDelayed(r, 15000)
+    }
+
+    private fun disarmWatchdog(t: Tab) {
+        t.watchdog?.let { ui.removeCallbacks(it) }
+        t.watchdog = null
+    }
+
+    /** Deteksi halaman blokir ISP/pemerintah/geoblok yang tampil sebagai halaman biasa. */
+    private fun checkBlockedContent(t: Tab, url: String) {
+        if (!url.startsWith("http")) return
+        val host = Uri.parse(url).host
+        if (route == Route.DIRECT) {
+            if (t.retried || !router.canLearn(host)) return
+            if (router.isBlockPage(host)) { tryProxyFallback(t); return }
+            t.web.evaluateJavascript(BLOCK_PROBE_JS) { raw ->
+                val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
+                if (router.looksBlocked(text)) tryProxyFallback(t)
+            }
+        } else if (t.retried) {
+            // Lewat proxy pun masih halaman blokir: jangan diingat sebagai situs "butuh proxy".
+            t.web.evaluateJavascript(BLOCK_PROBE_JS) { raw ->
+                val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
+                if (router.looksBlocked(text)) router.forget(host)
+            }
+        }
+    }
+
+    /** Dipanggil saat muat langsung gagal seperti diblokir. Mengembalikan true bila percobaan proxy dimulai. */
+    private fun tryProxyFallback(t: Tab): Boolean {
+        val target = t.pendingUrl ?: return false
+        val host = Uri.parse(target).host ?: return false
+        if (t.retried || !router.canLearn(host)) return false
+        t.retried = true
+        reachable(prefs.proxyUrl) { ok ->
+            if (!ok) {
+                snack("Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.")
+            } else {
+                router.learn(host)
+                snack("Situs diblokir. Dialihkan otomatis lewat proxy.")
+                go(t, target)
+            }
+        }
+        return true
+    }
+
+    /** WebRTC bisa membocorkan IP asli di luar proxy, jadi dimatikan selama rute proxy aktif. */
+    private fun syncRtc(t: Tab) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        t.rtc?.remove()
+        t.rtc = null
+        if (route == Route.PROXY) t.rtc = WebViewCompat.addDocumentStartJavaScript(t.web, RTC_JS, setOf("*"))
+    }
+
+    private fun reachable(url: String, cb: (Boolean) -> Unit) {
+        val u = Uri.parse(url)
+        val host = u.host
+        val port = u.port
+        thread {
+            val ok = host != null && port > 0 &&
+                runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 1500) } }.isSuccess
+            runOnUiThread { cb(ok) }
+        }
+    }
+
+    // ============================================================ Bilah alamat & navigasi
+
+    private fun setupBars() {
+        val aa = findViewById<TextView>(R.id.btn_aa)
+        val s = SpannableString("AA")
+        s.setSpan(RelativeSizeSpan(0.7f), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        aa.text = s
+        aa.setOnClickListener { showPageMenu() }
+
+        address.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || enter) {
+                navigate(address.text.toString())
+                hideKeyboard()
+                address.clearFocus()
+                true
+            } else false
+        }
+        address.setOnFocusChangeListener { _, focused ->
+            if (focused) {
+                address.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                lock.visibility = View.GONE
+                address.setText(if (cur.isStart) "" else cur.url)
+                address.post { address.selectAll() }
+            } else {
+                address.gravity = Gravity.CENTER
+                updateAddress()
+            }
+        }
+
+        btnBack.setOnClickListener { if (!cur.isStart && cur.web.canGoBack()) cur.web.goBack() }
+        btnForward.setOnClickListener { if (!cur.isStart && cur.web.canGoForward()) cur.web.goForward() }
+        btnReload.setOnClickListener {
+            when {
+                cur.isStart -> buildStart()
+                cur.loading -> cur.web.stopLoading()
+                cur.isError -> go(cur, cur.url)
+                else -> cur.web.reload()
+            }
+        }
+        findViewById<ImageButton>(R.id.btn_share).setOnClickListener { if (!cur.isStart) share(cur.url) }
+        findViewById<ImageButton>(R.id.btn_library).setOnClickListener { showLibrary() }
+        val tabsBtn = findViewById<ImageButton>(R.id.btn_tabs)
+        tabsBtn.setOnClickListener { showTabs() }
+        tabsBtn.setOnLongClickListener { newTab(); true }
+
+        swipe.setOnChildScrollUpCallback { _, _ -> ::cur.isInitialized && cur.web.scrollY > 0 }
+        swipe.setOnRefreshListener {
+            if (!cur.isStart) { if (cur.isError) go(cur, cur.url) else cur.web.reload() }
+            swipe.postDelayed({ swipe.isRefreshing = false }, 600)
+        }
+    }
+
+    private fun updateAddress() {
+        if (!::address.isInitialized || !::cur.isInitialized || address.hasFocus()) return
+        val u = cur.url
+        if (cur.isStart || u.isEmpty()) {
+            address.setText("")
+            lock.visibility = View.GONE
+            return
+        }
+        val host = Uri.parse(u).host ?: u
+        address.setText(host.removePrefix("www."))
+        val secure = u.startsWith("https://")
+        lock.visibility = if (secure) View.VISIBLE else View.GONE
+        val proxied = route == Route.PROXY && router.routeFor(host) == Route.PROXY
+        lock.setColorFilter(if (proxied) cAccent() else cSecondary())
+    }
+
+    private fun updateNav() {
+        btnBack.alpha = if (!cur.isStart && cur.web.canGoBack()) 1f else 0.35f
+        btnForward.alpha = if (!cur.isStart && cur.web.canGoForward()) 1f else 0.35f
+    }
+
+    private fun updateReloadIcon() {
+        val loading = cur.loading
+        btnReload.setImageResource(if (loading) R.drawable.ic_close else R.drawable.ic_refresh)
+    }
+
+    private fun navigate(input: String) {
+        val url = toUrl(input) ?: return
+        cur.retried = false
+        go(cur, url)
+    }
+
+    private fun toUrl(input: String): String? {
+        val s = input.trim()
+        return when {
+            s.isEmpty() -> null
+            s.startsWith("https://") -> s
+            s.startsWith("http://") -> if (prefs.httpsOnly) "https://" + s.removePrefix("http://") else s
+            s.contains(' ') || (!s.contains('.') && !s.startsWith("localhost")) ->
+                ENGINES[prefs.searchEngine.coerceIn(0, ENGINES.size - 1)].second + Uri.encode(s)
+            else -> "https://$s"
+        }
+    }
+
+    private fun openFromIntent(i: Intent?) {
+        val data = i?.data ?: return
+        if (data.scheme == "http" || data.scheme == "https") openInNewTab(data.toString())
+    }
+
+    private fun hideKeyboard() {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
+    }
+
+    // ============================================================ Halaman awal (Favorit)
+
+    private val tileColors = intArrayOf(
+        0xFF5856D6.toInt(), 0xFFFF9500.toInt(), 0xFF34C759.toInt(), 0xFFFF2D55.toInt(),
+        0xFF007AFF.toInt(), 0xFFAF52DE.toInt(), 0xFF5AC8FA.toInt(), 0xFFFF3B30.toInt()
+    )
+
+    private fun buildStart() {
+        startBox.removeAllViews()
+        startBox.addView(tv("Favorit", 22f, cLabel(), true))
+        val favs = store.bookmarks().filter { it.fav }
+        favs.chunked(4).forEach { items ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            items.forEach { b -> row.addView(tile(b), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+            repeat(4 - items.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(16)
+            startBox.addView(row, lp)
+        }
+        if (favs.isEmpty()) {
+            startBox.addView(tv("Belum ada favorit. Buka situs, ketuk aA, lalu Tambah ke Favorit.", 14f, cSecondary()))
+        }
+
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = ContextCompat.getDrawable(this, R.drawable.bg_card)
+        card.setPadding(dp(16), dp(14), dp(16), dp(14))
+        card.addView(tv("Laporan privasi", 17f, cLabel(), true))
+        card.addView(tv("${AdBlocker.blockedCount.get()} iklan dan pelacak diblokir sesi ini", 14f, cSecondary()).also { it.setPadding(0, dp(6), 0, 0) })
+        card.addView(tv("${router.learnedCount()} situs dialihkan otomatis lewat proxy", 14f, cSecondary()).also { it.setPadding(0, dp(2), 0, 0) })
+        card.isClickable = true
+        card.isFocusable = true
+        card.setOnClickListener { showSettings() }
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(28)
+        startBox.addView(card, lp)
+    }
+
+    private fun tile(b: Store.Bookmark): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        box.isClickable = true
+        box.isFocusable = true
+        box.contentDescription = b.title
+        val host = Uri.parse(b.url).host ?: b.url
+        val icon = TextView(this)
+        icon.text = (b.title.firstOrNull() ?: '?').uppercase()
+        icon.gravity = Gravity.CENTER
+        icon.setTextColor(Color.WHITE)
+        icon.typeface = Typeface.DEFAULT_BOLD
+        icon.textSize = 24f
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(14).toFloat()
+        bg.setColor(tileColors[(host.hashCode() and 0x7fffffff) % tileColors.size])
+        icon.background = bg
+        box.addView(icon, LinearLayout.LayoutParams(dp(60), dp(60)))
+        val label = tv(b.title, 12f, cSecondary())
+        label.maxLines = 1
+        label.ellipsize = TextUtils.TruncateAt.END
+        label.gravity = Gravity.CENTER
+        label.setPadding(0, dp(6), 0, dp(4))
+        box.addView(label, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.setOnClickListener { navigate(b.url) }
+        box.setOnLongClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(b.title)
+                .setItems(arrayOf("Hapus dari Favorit", "Hapus markah")) { _, i ->
+                    if (i == 0) store.addBookmark(b.title, b.url, false) else store.removeBookmark(b.url)
+                    buildStart()
+                }.show()
+            true
+        }
+        return box
+    }
+
+    // ============================================================ Menu aA (pengaturan halaman)
+
+    private fun showPageMenu() {
+        val t = cur
+        val host = if (t.isStart) null else Uri.parse(t.url).host
+        Sheet(this, host?.removePrefix("www.") ?: "ModeSL") {
+            textSizeRow()
+            if (host != null) {
+                section("Halaman ini")
+                toggle("Minta situs desktop", t.desktop) { setDesktop(t, it) }
+                item("Aturan akses situs", modeLabel(router.modeFor(host)), routeInfo(host)) {
+                    dismiss(); pickRule(host)
+                }
+                item("Tampilan pembaca") { dismiss(); readerMode() }
+                item(if (speaking) "Berhenti membaca" else "Bacakan halaman") { dismiss(); toggleSpeak() }
+                item("Cari di halaman") { dismiss(); openFind() }
+                item("Tambah ke Favorit") {
+                    store.addBookmark(t.title.ifEmpty { host }, t.url, true)
+                    dismiss(); snack("Ditambahkan ke Favorit")
+                }
+                item("Tambah markah") {
+                    store.addBookmark(t.title.ifEmpty { host }, t.url, false)
+                    dismiss(); snack("Markah tersimpan")
+                }
+                item("Salin tautan") { copyText(t.url); dismiss(); snack("Tautan disalin") }
+            }
+            section("ModeSL")
+            item("Ekstensi") { dismiss(); showExtensions() }
+            item("Pengaturan") { dismiss(); showSettings() }
+        }
+    }
+
+    private fun Sheet.textSizeRow() {
+        section("Ukuran teks")
+        val row = LinearLayout(act)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val pct = tv("${prefs.textZoom}%", 16f, cLabel(), true)
+        pct.gravity = Gravity.CENTER
+        fun step(label: String, sp: Float, desc: String, delta: Int): TextView {
+            val s = tv(label, sp, cAccent(), true)
+            s.gravity = Gravity.CENTER
+            s.minWidth = dp(64)
+            s.minHeight = dp(48)
+            s.contentDescription = desc
+            s.isClickable = true
+            s.isFocusable = true
+            s.setOnClickListener {
+                setTextZoom(prefs.textZoom + delta)
+                pct.text = "${prefs.textZoom}%"
+            }
+            return s
+        }
+        row.addView(step("A", 14f, "Perkecil teks", -10))
+        row.addView(pct, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(step("A", 26f, "Perbesar teks", 10))
+        box.addView(row)
+    }
+
+    private fun setTextZoom(v: Int) {
+        prefs.textZoom = v.coerceIn(50, 300)
+        tabs.forEach { it.web.settings.textZoom = prefs.textZoom }
+    }
+
+    private fun setDesktop(t: Tab, on: Boolean) {
+        t.desktop = on
+        t.web.settings.userAgentString = if (on) DESKTOP_UA else baseUa
+        if (!t.isStart) t.web.reload()
+    }
+
+    private fun modeLabel(m: Mode): String = when (m) {
+        Mode.AUTO -> "Otomatis"
+        Mode.PROXY -> "Proxy"
+        Mode.DIRECT -> "Langsung"
+    }
+
+    private fun routeInfo(host: String): String {
+        val r = router.routeFor(host)
+        val learned = if (router.isLearned(host) && router.modeFor(host) == Mode.AUTO) " (dipelajari otomatis)" else ""
+        return "Rute saat ini: " + (if (r == Route.PROXY) "lewat proxy" else "langsung") + learned
+    }
+
+    private fun pickRule(host: String) {
+        choose(
+            "Aturan untuk ${router.norm(host)}",
+            listOf("Otomatis (coba langsung, lalu proxy bila diblokir)", "Selalu lewat proxy", "Selalu langsung"),
+            router.modeFor(host).ordinal
+        ) { i ->
+            router.setMode(host, Mode.values()[i])
+            if (!cur.isStart) { cur.retried = false; go(cur, cur.url) }
+        }
+    }
+
+    // ============================================================ Mode pembaca, TTS, cari
+
+    private fun readerMode() {
+        cur.web.evaluateJavascript(READER_JS) { r ->
+            if (r != null && r.contains("NO")) snack("Tidak ditemukan artikel di halaman ini")
+        }
+    }
+
+    private fun decodeJs(raw: String?): String = try {
+        (JSONTokener(raw ?: "null").nextValue() as? String) ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun toggleSpeak() {
+        if (speaking) {
+            tts?.stop()
+            speaking = false
+            snack("Berhenti membaca")
+            return
+        }
+        val begin = {
+            cur.web.evaluateJavascript("(document.body&&document.body.innerText||'').substring(0,30000)") { raw ->
+                speakText(decodeJs(raw))
+            }
+        }
+        if (tts == null) {
+            tts = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.setLanguage(Locale.getDefault())
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId == "ml_last") speaking = false
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { speaking = false }
+                    })
+                    begin()
+                } else {
+                    tts = null
+                    snack("Mesin suara (text-to-speech) tidak tersedia")
+                }
+            }
+        } else begin()
+    }
+
+    private fun speakText(text: String) {
+        if (text.isBlank()) { snack("Tidak ada teks untuk dibacakan"); return }
+        val chunks = ArrayList<String>()
+        var rest = text.trim()
+        while (rest.length > 3500) {
+            var cut = rest.lastIndexOf(". ", 3500)
+            if (cut < 1000) cut = rest.lastIndexOf(' ', 3500)
+            if (cut < 1) cut = 3500
+            chunks.add(rest.substring(0, cut + 1))
+            rest = rest.substring(cut + 1).trim()
+        }
+        if (rest.isNotEmpty()) chunks.add(rest)
+        speaking = true
+        chunks.forEachIndexed { i, c ->
+            val id = if (i == chunks.size - 1) "ml_last" else "ml$i"
+            tts?.speak(c, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, id)
+        }
+        snack("Membacakan halaman…")
+    }
+
+    private fun setupFind() {
+        findInput.doAfterTextChanged { e ->
+            val q = e?.toString() ?: ""
+            if (q.isEmpty()) { cur.web.clearMatches(); findCount.text = "" } else cur.web.findAllAsync(q)
+        }
+        findInput.setOnEditorActionListener { _, _, _ -> cur.web.findNext(true); true }
+        findViewById<View>(R.id.find_next).setOnClickListener { cur.web.findNext(true) }
+        findViewById<View>(R.id.find_prev).setOnClickListener { cur.web.findNext(false) }
+        findViewById<View>(R.id.find_done).setOnClickListener { closeFind() }
+    }
+
+    private fun openFind() {
+        findBar.visibility = View.VISIBLE
+        findInput.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(findInput, 0)
+    }
+
+    private fun closeFind() {
+        findBar.visibility = View.GONE
+        findInput.setText("")
+        cur.web.clearMatches()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(findInput.windowToken, 0)
+        root.requestFocus()
+    }
+
+    // ============================================================ Injeksi ekstensi & aksesibilitas
+
+    private fun injectAll(t: Tab, early: Boolean) {
+        if (t.isError || t.isStart) return
+        val host = Uri.parse(t.url).host
+        scripts.forPage(host, early).forEach { t.web.evaluateJavascript(scripts.wrap(it), null) }
+        injectA11y(t)
+    }
+
+    private fun injectA11y(t: Tab) {
+        var css = ""
+        if (prefs.highContrast) css += "html{filter:contrast(1.3)!important}a{text-decoration:underline!important}"
+        if (prefs.looseText) css += "body,body *{line-height:1.6!important;letter-spacing:.03em!important;word-spacing:.1em!important}"
+        var js = ""
+        if (css.isNotEmpty()) {
+            js += "if(!window.__ml_css){window.__ml_css=1;var s=document.createElement('style');" +
+                "s.textContent=" + JSONObject.quote(css) + ";(document.head||document.documentElement).appendChild(s);}"
+        }
+        if (prefs.forceZoom) {
+            js += "(function(){var m=document.querySelector('meta[name=viewport]');" +
+                "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}" +
+                "m.content='width=device-width,initial-scale=1,maximum-scale=10,user-scalable=yes';})();"
+        }
+        if (js.isNotEmpty()) t.web.evaluateJavascript(js, null)
+    }
+
+    // ============================================================ Menu tekan lama, bagikan, unduh
+
+    private fun onLongPress(web: WebView): Boolean {
+        val r = web.hitTestResult
+        val extra = r.extra
+        when (r.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> { if (extra != null) showLinkMenu(extra, null) else return false }
+            WebView.HitTestResult.IMAGE_TYPE -> { if (extra != null) showLinkMenu(null, extra) else return false }
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val h = object : Handler(Looper.getMainLooper()) {
+                    override fun handleMessage(msg: Message) {
+                        val link = msg.data.getString("url")
+                        if (link != null) showLinkMenu(link, extra)
+                    }
+                }
+                web.requestFocusNodeHref(h.obtainMessage())
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun showLinkMenu(link: String?, image: String?) {
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        fun opt(label: String, f: () -> Unit) { labels.add(label); actions.add(f) }
+        if (link != null) {
+            opt("Buka di tab baru") { openInNewTab(link) }
+            opt("Buka di latar belakang") { openInNewTab(link, false); snack("Dibuka di latar belakang") }
+            opt("Salin tautan") { copyText(link); snack("Tautan disalin") }
+            opt("Bagikan") { share(link) }
+        }
+        if (image != null) {
+            opt("Buka gambar di tab baru") { openInNewTab(image) }
+            opt("Simpan gambar") { download(image, null, null, null) }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(link ?: image)
+            .setItems(labels.toTypedArray()) { _, i -> actions[i]() }
+            .show()
+    }
+
+    private fun share(text: String) {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(i, null))
+    }
+
+    private fun copyText(text: String) {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ModeSL", text))
+    }
+
+    private fun openExternal(u: Uri) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (e: ActivityNotFoundException) { /* abaikan */ }
+    }
+
+    private fun download(url: String, ua: String?, cd: String?, mime: String?) {
+        if (!url.startsWith("http")) { snack("Jenis unduhan ini belum didukung"); return }
+        val name = URLUtil.guessFileName(url, cd, mime)
+        if (route == Route.PROXY) { downloadViaProxy(url, ua, name); return }
+        val run: () -> Unit = {
+            try {
+                val req = DownloadManager.Request(Uri.parse(url))
+                req.setMimeType(mime)
+                req.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                req.addRequestHeader("User-Agent", ua ?: baseUa)
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                snack("Mengunduh $name")
+            } catch (e: Exception) {
+                snack("Gagal memulai unduhan")
+            }
+        }
+        if (Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownload = run
+            permLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else run()
+    }
+
+    /** DownloadManager tidak memakai proxy WebView, jadi unduhan lewat proxy dikerjakan sendiri agar IP tidak bocor. */
+    private fun downloadViaProxy(url: String, ua: String?, name: String) {
+        val pu = Uri.parse(prefs.proxyUrl)
+        val type = if (pu.scheme?.startsWith("socks") == true) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        val px = Proxy(type, InetSocketAddress.createUnresolved(pu.host ?: "127.0.0.1", pu.port))
+        val cookie = CookieManager.getInstance().getCookie(url)
+        snack("Mengunduh lewat proxy: $name")
+        thread {
+            val msg = try {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val out = File(dir, name)
+                val c = URL(url).openConnection(px) as HttpURLConnection
+                c.connectTimeout = 20000
+                c.readTimeout = 30000
+                c.setRequestProperty("User-Agent", ua ?: baseUa)
+                if (cookie != null) c.setRequestProperty("Cookie", cookie)
+                c.inputStream.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                c.disconnect()
+                "Tersimpan di ${out.absolutePath}"
+            } catch (e: Exception) {
+                "Unduhan lewat proxy gagal"
+            }
+            runOnUiThread { snack(msg) }
+        }
+    }
+
+    // ============================================================ Markah & riwayat
+
+    private fun showLibrary() {
+        Sheet(this, "") {
+            val seg = LinearLayout(act)
+            seg.orientation = LinearLayout.HORIZONTAL
+            listOf("Markah", "Riwayat").forEachIndexed { idx, label ->
+                val t = tv(label, 18f, if (libSection == idx) cAccent() else cSecondary(), libSection == idx)
+                t.setPadding(0, dp(12), dp(28), dp(12))
+                t.setOnClickListener { libSection = idx; refresh() }
+                seg.addView(t)
+            }
+            box.addView(seg)
+            if (libSection == 0) {
+                val list = store.bookmarks()
+                if (list.isEmpty()) note("Belum ada markah.")
+                list.forEach { b ->
+                    item(b.title, null, b.url) { dismiss(); navigate(b.url) }
+                    box.getChildAt(box.childCount - 1).setOnLongClickListener {
+                        MaterialAlertDialogBuilder(act)
+                            .setTitle(b.title)
+                            .setItems(arrayOf(if (b.fav) "Keluarkan dari Favorit" else "Jadikan Favorit", "Hapus")) { _, i ->
+                                if (i == 0) store.addBookmark(b.title, b.url, !b.fav) else store.removeBookmark(b.url)
+                                refresh()
+                            }.show()
+                        true
+                    }
+                }
+            } else {
+                val list = store.visits()
+                if (list.isEmpty()) note("Riwayat kosong.")
+                list.take(100).forEach { v ->
+                    item(v.title, null, v.url) { dismiss(); navigate(v.url) }
+                    box.getChildAt(box.childCount - 1).setOnLongClickListener {
+                        store.removeVisit(v.url); refresh(); true
+                    }
+                }
+                if (list.isNotEmpty()) item("Hapus semua riwayat") { store.clearHistory(); refresh() }
+            }
+        }
+    }
+
+    // ============================================================ Ekstensi
+
+    private fun showExtensions() {
+        Sheet(this, "Ekstensi") {
+            note("Ekstensi ModeSL berupa skrip pengguna (JavaScript) yang berjalan otomatis di situs yang cocok. Tahan untuk mengubah atau menghapus. Muat ulang halaman setelah mengubah.")
+            scripts.all().forEach { s ->
+                val sub = s.match + " · " + (if (s.atStart) "dijalankan awal" else "dijalankan akhir") +
+                    (if (s.builtin) " · bawaan" else "")
+                toggle(s.name, s.enabled, sub, onLong = {
+                    if (!s.builtin) {
+                        MaterialAlertDialogBuilder(act).setItems(arrayOf("Ubah", "Hapus")) { _, i ->
+                            if (i == 0) editScript(s) { refresh() } else { scripts.delete(s.id); refresh() }
+                        }.show()
+                    }
+                }) { on -> scripts.setEnabled(s, on) }
+            }
+            item("+ Tambah ekstensi baru") { editScript(null) { refresh() } }
+        }
+    }
+
+    private fun editScript(old: UserScript?, onDone: () -> Unit) {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(20), dp(8), dp(20), 0)
+        val name = EditText(this)
+        name.hint = "Nama ekstensi"
+        name.setText(old?.name ?: "")
+        name.setSingleLine()
+        val match = EditText(this)
+        match.hint = "Situs: example.com, *.contoh.id, atau *"
+        match.setText(old?.match ?: "*")
+        match.setSingleLine()
+        val code = EditText(this)
+        code.hint = "Kode JavaScript"
+        code.setText(old?.code ?: "")
+        code.minLines = 6
+        code.gravity = Gravity.TOP
+        code.typeface = Typeface.MONOSPACE
+        code.textSize = 13f
+        code.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        val early = CheckBox(this)
+        early.text = "Jalankan lebih awal (saat halaman mulai tampil)"
+        early.isChecked = old?.atStart ?: false
+        col.addView(name)
+        col.addView(match)
+        col.addView(code)
+        col.addView(early)
+        val sv = ScrollView(this)
+        sv.addView(col)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (old == null) "Ekstensi baru" else "Ubah ekstensi")
+            .setView(sv)
+            .setPositiveButton("Simpan") { _, _ ->
+                val s = UserScript(
+                    old?.id ?: ("u_" + System.currentTimeMillis()),
+                    name.text.toString().trim().ifEmpty { "Tanpa nama" },
+                    match.text.toString().trim().ifEmpty { "*" },
+                    code.text.toString(),
+                    old?.enabled ?: true,
+                    early.isChecked,
+                    false
+                )
+                scripts.save(s)
+                onDone()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ============================================================ Pengaturan
+
+    private fun showSettings() {
+        Sheet(this, "Pengaturan") {
+            section("Umum")
+            item("Mesin pencari", ENGINES[prefs.searchEngine.coerceIn(0, ENGINES.size - 1)].first) {
+                choose("Mesin pencari", ENGINES.map { it.first }, prefs.searchEngine) { prefs.searchEngine = it; refresh() }
+            }
+            item("Tema", listOf("Sistem", "Terang", "Gelap")[prefs.theme.coerceIn(0, 2)]) {
+                choose("Tema", listOf("Ikuti sistem", "Terang", "Gelap"), prefs.theme) {
+                    dismiss()
+                    prefs.theme = it
+                    AppCompatDelegate.setDefaultNightMode(nightMode())
+                }
+            }
+
+            section("Akses otomatis")
+            toggle("Buka situs terblokir otomatis", prefs.autoRoute,
+                "Bila situs gagal dimuat langsung, ModeSL mencoba lewat proxy lalu mengingatnya.") { prefs.autoRoute = it }
+            item("Alamat proxy", prefs.proxyUrl) { editProxy { refresh() } }
+            item("Tes koneksi proxy") {
+                reachable(prefs.proxyUrl) { ok -> snack(if (ok) "Proxy aktif dan terjangkau" else "Proxy tidak terjangkau. Jalankan Orbot atau aplikasi proxy Anda.") }
+            }
+            item("Aturan situs", "${router.entries().size}") { dismiss(); showRules() }
+            toggle("Semua situs lewat proxy", prefs.proxyAll, "Mode Samar IP. Bila proxy mati, halaman tidak dimuat.") { on ->
+                prefs.proxyAll = on
+                if (!cur.isStart) { cur.retried = false; go(cur, cur.url) }
+            }
+
+            section("Privasi")
+            toggle("Blokir iklan dan pelacak", prefs.adBlock, "${AdBlocker.blockedCount.get()} diblokir sesi ini") {
+                prefs.adBlock = it; adBlockOn = it
+            }
+            item("Perbarui daftar blokir") { updateList() }
+            toggle("Hanya HTTPS", prefs.httpsOnly, "Naikkan http:// ke https:// otomatis") { prefs.httpsOnly = it }
+            toggle("Kirim sinyal Jangan Lacak", prefs.sendDnt) { prefs.sendDnt = it }
+            item("Hapus data penelusuran") {
+                MaterialAlertDialogBuilder(act).setTitle("Hapus data penelusuran?")
+                    .setMessage("Riwayat, cookie, cache, dan data situs akan dihapus.")
+                    .setPositiveButton("Hapus") { _, _ -> clearAll(); snack("Data penelusuran dihapus") }
+                    .setNegativeButton("Batal", null).show()
+            }
+
+            section("Aksesibilitas")
+            textSizeRow()
+            toggle("Izinkan zoom di semua situs", prefs.forceZoom, "Mengabaikan situs yang mengunci zoom") { prefs.forceZoom = it }
+            toggle("Kontras tinggi", prefs.highContrast, "Teks lebih tajam, tautan bergaris bawah") { prefs.highContrast = it }
+            toggle("Jarak teks lega", prefs.looseText, "Spasi huruf, kata, dan baris lebih longgar") { prefs.looseText = it }
+            toggle("Mode gelap untuk halaman web", prefs.darkPages) {
+                prefs.darkPages = it
+                tabs.forEach { t -> applyDark(t.web) }
+            }
+            item("Bacakan halaman", null, "Teks halaman dibacakan oleh mesin suara perangkat") { dismiss(); toggleSpeak() }
+
+            section("Ekstensi")
+            item("Kelola ekstensi") { dismiss(); showExtensions() }
+
+            section("Tentang")
+            item("ModeSL by Reka", "2.0.0") { }
+        }
+    }
+
+    private fun editProxy(after: () -> Unit) {
+        prompt(
+            "Alamat proxy", "socks5://127.0.0.1:9050", prefs.proxyUrl,
+            "Contoh: Orbot socks5://127.0.0.1:9050 · Cloudflare WARP (mode proxy) socks5://127.0.0.1:40000 · V2Ray atau Clash socks5://127.0.0.1:10808. Skema: socks5, socks4, http, https."
+        ) { v ->
+            val u = Uri.parse(v)
+            val scheme = u.scheme ?: ""
+            if (scheme in setOf("socks5", "socks4", "http", "https") && u.host != null && u.port > 0) {
+                prefs.proxyUrl = v
+                if (route == Route.PROXY) { route = Route.DIRECT; withRoute(Route.PROXY) { } }
+                snack("Tersimpan")
+                after()
+            } else {
+                snack("Format tidak valid. Contoh: socks5://127.0.0.1:9050")
+            }
+        }
+    }
+
+    private fun showRules() {
+        Sheet(this, "Aturan situs") {
+            note("Otomatis: langsung dulu, proxy bila diblokir. Ketuk untuk mengubah. Aturan bertanda (dipelajari) dibuat ModeSL sendiri.")
+            val list = router.entries()
+            if (list.isEmpty()) note("Belum ada aturan.")
+            list.forEach { e ->
+                item(e.host, modeLabel(e.mode), if (e.learned) "dipelajari otomatis" else null) {
+                    choose(e.host, listOf("Otomatis (hapus aturan)", "Selalu lewat proxy", "Selalu langsung"),
+                        if (e.learned) 0 else e.mode.ordinal) { i ->
+                        router.setMode(e.host, Mode.values()[i])
+                        refresh()
+                    }
+                }
+            }
+            item("+ Tambah aturan") {
+                prompt("Situs", "contoh.com") { h ->
+                    if (h.isNotEmpty()) {
+                        val host = Uri.parse(if (h.contains("://")) h else "https://$h").host ?: h
+                        router.setMode(host, Mode.PROXY)
+                        refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateList() {
+        snack("Mengunduh daftar blokir…")
+        thread {
+            val msg = try {
+                "Daftar diperbarui: ${AdBlocker.update(applicationContext)} domain"
+            } catch (e: Exception) {
+                "Gagal memperbarui daftar. Periksa koneksi."
+            }
+            runOnUiThread { snack(msg) }
+        }
+    }
+
+    private fun clearAll() {
+        tabs.forEach { it.web.clearCache(true); it.web.clearHistory() }
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+        WebStorage.getInstance().deleteAllData()
+        store.clearHistory()
+    }
+
+    private fun snack(msg: String) {
+        Snackbar.make(root, msg, Snackbar.LENGTH_LONG).show()
+    }
+
+    companion object {
+        private val ENGINES = listOf(
+            "DuckDuckGo" to "https://duckduckgo.com/?q=",
+            "Google" to "https://www.google.com/search?q=",
+            "Bing" to "https://www.bing.com/search?q=",
+            "Brave" to "https://search.brave.com/search?q=",
+            "Ecosia" to "https://www.ecosia.org/search?q="
+        )
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+        private const val RTC_JS =
+            "(function(){['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel']" +
+            ".forEach(function(k){try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}catch(e){}});" +
+            "try{if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=undefined;}}catch(e){}})();"
+
+        private const val READER_JS =
+            "(function(){var best=null,max=0,els=document.querySelectorAll('article,main,section,div');" +
+            "for(var i=0;i<els.length;i++){var el=els[i],n=0,ch=el.children;" +
+            "for(var j=0;j<ch.length;j++){if(ch[j].tagName==='P')n+=(ch[j].innerText||'').length;}" +
+            "if(n>max){max=n;best=el;}}" +
+            "if(!best||max<200)return 'NO';" +
+            "var c=best.cloneNode(true);" +
+            "['script','style','iframe','nav','aside','form','button','noscript','svg','footer'].forEach(function(t){" +
+            "var x=c.querySelectorAll(t);for(var k=0;k<x.length;k++)x[k].remove();});" +
+            "var t=document.title.replace(/</g,'&lt;');" +
+            "document.head.innerHTML='<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" +
+            "body{background:#fbf7ee;color:#222;font:20px/1.7 Georgia,serif;margin:0}" +
+            "@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}" +
+            "#mlr{max-width:42em;margin:auto;padding:24px 18px}img{max-width:100%;height:auto}" +
+            "a{color:#0a66c2}h1{font:700 1.6em/1.3 sans-serif}</style>';" +
+            "document.body.removeAttribute('style');document.body.className='';" +
+            "document.body.innerHTML='<div id=\"mlr\"><h1>'+t+'</h1></div>';" +
+            "document.getElementById('mlr').appendChild(c);window.scrollTo(0,0);return 'OK';})();"
+    }
+}

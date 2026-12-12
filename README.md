@@ -1,0 +1,40 @@
+# ModeSL by Reka 2.0
+
+Browser Android bergaya Safari: tab, bilah alamat di bawah, halaman awal Favorit, akses situs terblokir otomatis, ekstensi skrip, dan fitur aksesibilitas.
+
+## Build
+**Android Studio:** buka folder ini, tunggu Gradle sync, Build > Build APK(s).
+**Tanpa komputer:** unggah ke GitHub, tab Actions > "Build ModeSL APK" > unduh artifact `ModeSL-debug-apk`.
+
+## Akses situs otomatis
+ModeSL memuat situs langsung. Jika gagal seperti diblokir (DNS gagal, koneksi direset, sertifikat palsu, atau halaman blokir ISP), ModeSL mencoba ulang lewat proxy lalu mengingat situs itu. Kunjungan berikutnya langsung lewat proxy, tanpa campur tangan Anda.
+
+Syarat: ada proxy yang berjalan. Atur sekali di Pengaturan > Akses otomatis > Alamat proxy.
+- Orbot: `socks5://127.0.0.1:9050` (bawaan)
+- Cloudflare WARP mode proxy: `socks5://127.0.0.1:40000`
+- V2Ray/Clash lokal: `socks5://127.0.0.1:10808`
+
+Per situs bisa diatur manual lewat tombol aA > Aturan akses situs: Otomatis, Selalu proxy, Selalu langsung. Bila proxy mati, halaman tidak dimuat (tidak jatuh ke IP asli). WebRTC dimatikan saat rute proxy aktif, dan unduhan lewat proxy dikerjakan sendiri agar IP tidak bocor.
+
+## Tampilan ala Safari
+Bilah alamat berbentuk pil di bawah dengan tombol aA, ikon kunci, dan muat ulang. Toolbar: kembali, maju, bagikan, markah/riwayat, tab. Pindah tab dengan grid kartu bergambar mini. Halaman awal berisi Favorit dan Laporan Privasi. Tarik ke bawah untuk muat ulang. Tahan tombol tab untuk tab baru. Tahan tautan atau gambar untuk menu. Tema terang/gelap mengikuti sistem.
+
+## Ekstensi
+Ekstensi berupa skrip pengguna (JavaScript) per situs, mirip Tampermonkey. Bawaan: sembunyikan kotak iklan, aktifkan salin teks, mode gelap paksa, sembunyikan banner mengambang. Tambah milik sendiri di aA > Ekstensi. Ekstensi Chrome/Firefox (.crx/.xpi) tidak bisa dipasang karena Android WebView tidak mendukungnya.
+
+## Aksesibilitas
+Ukuran teks 50-300%, zoom paksa di semua situs, kontras tinggi, jarak teks lega, mode gelap halaman, tampilan pembaca, bacakan halaman (text-to-speech), cari di halaman, semua tombol punya deskripsi untuk TalkBack dan area sentuh minimal 48dp.
+
+## Privasi
+Blokir iklan/pelacak (daftar bisa diperbarui), HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
+
+## Belum ada
+Tab privat terpisah (WebView tidak mengisolasi cookie per tab), sinkronisasi, pengelola kata sandi, daftar unduhan dalam aplikasi, API GM_* untuk skrip.
+
+## Deteksi blokir otomatis (v2.1)
+Selain DNS gagal / koneksi direset / sertifikat palsu, kini juga dikenali:
+- Kode HTTP 403, 406, 451 pada halaman utama.
+- Loop pengalihan (redirect loop) dan galat autentikasi proxy.
+- Halaman blokir ISP/pemerintah (nama host dan teks halaman pendek, mis. "Internet Positif", "Komdigi").
+- Koneksi menggantung tanpa kemajuan selama 15 detik (pemblokiran diam-diam).
+- Bila lewat proxy hasilnya tetap halaman blokir/403, situs tidak diingat sebagai "butuh proxy".

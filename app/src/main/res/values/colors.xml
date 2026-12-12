@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="accent">#007AFF</color>
+    <color name="bg">#F2F2F7</color>
+    <color name="bar">#F9F9FB</color>
+    <color name="pill">#E5E5EA</color>
+    <color name="card">#FFFFFF</color>
+    <color name="label">#000000</color>
+    <color name="secondary">#8E8E93</color>
+    <color name="separator">#C6C6C8</color>
+</resources>
