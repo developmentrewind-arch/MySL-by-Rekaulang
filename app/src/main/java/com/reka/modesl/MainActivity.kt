@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
-        AppCompatDelegate.setDefaultNightMode(nightMode())
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
@@ -159,11 +159,10 @@ class MainActivity : AppCompatActivity() {
         adBlockOn = prefs.adBlock
 
         bindViews()
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
         val ctl = WindowCompat.getInsetsController(window, window.decorView)
-        ctl.isAppearanceLightStatusBars = !night
-        ctl.isAppearanceLightNavigationBars = !night
+        ctl.isAppearanceLightStatusBars = false
+        ctl.isAppearanceLightNavigationBars = false
+        WebView.setWebContentsDebuggingEnabled(prefs.debugWeb)
 
         thread { AdBlocker.load(applicationContext) }
         setupBars()
@@ -183,16 +182,26 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::cur.isInitialized) {
+            cur.web.resumeTimers()
+            cur.web.onResume()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (prefs.ramSaver && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            tabs.forEach { it.web.clearCache(false) }
+        }
+    }
+
     override fun onDestroy() {
+        if (isFinishing && prefs.clearOnExit) clearAll()
         tts?.shutdown()
         tabs.forEach { it.web.destroy() }
         super.onDestroy()
-    }
-
-    private fun nightMode(): Int = when (prefs.theme) {
-        1 -> AppCompatDelegate.MODE_NIGHT_NO
-        2 -> AppCompatDelegate.MODE_NIGHT_YES
-        else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
     }
 
     private fun bindViews() {
@@ -268,9 +277,8 @@ class MainActivity : AppCompatActivity() {
             go(t, t.url)
         }
         showCurrent()
-        if (!t.isStart && t.loaded) {
-            withRoute(router.routeFor(Uri.parse(t.url).host)) { }
-        }
+        // Rute proxy tidak diubah saat berpindah tab agar koneksi tab lain tidak terputus;
+        // rute disesuaikan hanya ketika Anda membuka alamat baru.
     }
 
     private fun closeTab(t: Tab) {
@@ -306,7 +314,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCurrent() {
-        webHolder.removeAllViews()
+        // Semua tab yang sudah dimuat tetap terpasang (disembunyikan), bukan dilepas,
+        // sehingga koneksi, skrip, dan posisi halaman tetap hidup saat berpindah tab.
+        tabs.forEach { t ->
+            if (!t.isStart && (t === cur || t.loaded) && t.web.parent !== webHolder) {
+                (t.web.parent as? ViewGroup)?.removeView(t.web)
+                webHolder.addView(t.web)
+            }
+            if (t.web.parent === webHolder) {
+                t.web.visibility = if (t === cur && !t.isStart) View.VISIBLE else View.GONE
+            }
+        }
         if (cur.isStart) {
             swipe.visibility = View.GONE
             startPage.visibility = View.VISIBLE
@@ -314,8 +332,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             startPage.visibility = View.GONE
             swipe.visibility = View.VISIBLE
-            (cur.web.parent as? ViewGroup)?.removeView(cur.web)
-            webHolder.addView(cur.web)
         }
         progress.visibility = if (cur.loading) View.VISIBLE else View.INVISIBLE
         updateReloadIcon()
@@ -381,9 +397,13 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             loadWithOverviewMode = true
             textZoom = prefs.textZoom
-            userAgentString = baseUa
+            userAgentString = uaFor()
+            mediaPlaybackRequiresUserGesture = true
+            cacheMode = if (prefs.noCache) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
         }
+        web.setBackgroundColor(Color.BLACK)
         applyDark(web)
+        applySafety(web)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
         web.webViewClient = TabClient(t)
@@ -396,15 +416,32 @@ class MainActivity : AppCompatActivity() {
         syncRtc(t)
     }
 
+    private fun applySafety(web: WebView) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+            WebSettingsCompat.setSafeBrowsingEnabled(web.settings, prefs.safeBrowsing)
+        }
+    }
+
+    private fun uaFor(): String = when (prefs.uaMode) {
+        1 -> WIN_UA
+        2 -> IOS_UA
+        else -> baseUa
+    }
+
+    @Suppress("DEPRECATION")
     private fun applyDark(web: WebView) {
+        // Selalu gelap: tidak ada opsi untuk mematikannya.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, prefs.darkPages)
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, true)
+        } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            WebSettingsCompat.setForceDark(web.settings, WebSettingsCompat.FORCE_DARK_ON)
         }
     }
 
     private inner class TabClient(private val t: Tab) : WebViewClient() {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (prefs.debugWeb) logRequest(request)
             if (adBlockOn && AdBlocker.isBlocked(request.url.host)) {
                 AdBlocker.blockedCount.incrementAndGet()
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -597,8 +634,7 @@ class MainActivity : AppCompatActivity() {
     private fun errorHtml(url: String, msg: String): String {
         val safe = TextUtils.htmlEncode(url)
         return "<html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" +
-            "body{font-family:sans-serif;margin:0;padding:48px 28px;color:#222;background:#f2f2f7}" +
-            "@media(prefers-color-scheme:dark){body{background:#000;color:#eee}}" +
+            "body{font-family:sans-serif;margin:0;padding:48px 28px;color:#eee;background:#000}" +
             "h2{margin-top:0}a{display:inline-block;margin-top:18px;padding:12px 22px;border-radius:12px;" +
             "background:#007aff;color:#fff;text-decoration:none}</style></head><body>" +
             "<h2>Tidak dapat membuka halaman</h2><p>" + TextUtils.htmlEncode(msg) + "</p><p>" + safe + "</p>" +
@@ -970,7 +1006,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setDesktop(t: Tab, on: Boolean) {
         t.desktop = on
-        t.web.settings.userAgentString = if (on) DESKTOP_UA else baseUa
+        t.web.settings.userAgentString = if (on) (if (prefs.uaMode == 1) WIN_UA else DESKTOP_UA) else uaFor()
         if (!t.isStart) t.web.reload()
     }
 
@@ -1283,6 +1319,216 @@ class MainActivity : AppCompatActivity() {
                 }) { on -> scripts.setEnabled(s, on) }
             }
             item("+ Tambah ekstensi baru") { editScript(null) { refresh() } }
+            section("Cari ekstensi (gratis, Greasy Fork)")
+            item("Cari berdasarkan kata kunci") {
+                prompt("Cari ekstensi", "mis. dark mode, youtube, translate") { q ->
+                    if (q.isNotBlank()) { dismiss(); searchExtensions(q.trim(), null) }
+                }
+            }
+            if (::cur.isInitialized && !cur.isStart) {
+                val h = Uri.parse(cur.url).host?.removePrefix("www.")
+                if (h != null) item("Ekstensi untuk situs ini", h) { dismiss(); searchExtensions(null, h) }
+            }
+        }
+    }
+
+    // ---------- Pencarian ekstensi (Greasy Fork: gratis, skrip pengguna)
+
+    private fun httpGet(url: String): String {
+        fun open(proxy: java.net.Proxy?): String {
+            val u = java.net.URL(url)
+            val c = (if (proxy != null) u.openConnection(proxy) else u.openConnection()) as java.net.HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            c.setRequestProperty("User-Agent", baseUa)
+            try {
+                if (c.responseCode !in 200..299) throw java.io.IOException("HTTP " + c.responseCode)
+                return c.inputStream.use { ins ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    var n = ins.read(buf)
+                    while (n >= 0) {
+                        total += n
+                        if (total > 600_000) throw java.io.IOException("Terlalu besar")
+                        out.write(buf, 0, n)
+                        n = ins.read(buf)
+                    }
+                    out.toString("UTF-8")
+                }
+            } finally {
+                c.disconnect()
+            }
+        }
+        return try {
+            open(null)
+        } catch (e: Exception) {
+            val pu = Uri.parse(prefs.proxyUrl)
+            val h = pu.host
+            val port = pu.port
+            if (h == null || port <= 0) throw e
+            val type = if ((pu.scheme ?: "").startsWith("socks")) java.net.Proxy.Type.SOCKS else java.net.Proxy.Type.HTTP
+            open(java.net.Proxy(type, InetSocketAddress(h, port)))
+        }
+    }
+
+    private data class ExtHit(val id: String, val name: String, val desc: String, val installs: Long, val codeUrl: String)
+
+    private fun searchExtensions(query: String?, site: String?) {
+        snack("Mencari ekstensi…")
+        thread {
+            val result = runCatching {
+                val url = if (site != null) "https://greasyfork.org/en/scripts/by-site/" + Uri.encode(site) + ".json"
+                else "https://greasyfork.org/en/scripts.json?sort=total_installs&q=" + Uri.encode(query ?: "")
+                val arr = org.json.JSONArray(httpGet(url))
+                val hits = ArrayList<ExtHit>()
+                for (i in 0 until minOf(arr.length(), 25)) {
+                    val o = arr.getJSONObject(i)
+                    val cu = o.optString("code_url")
+                    if (!cu.startsWith("https://greasyfork.org/") && !cu.startsWith("https://update.greasyfork.org/")) continue
+                    hits.add(ExtHit(o.optString("id"), o.optString("name"), o.optString("description"),
+                        o.optLong("total_installs"), cu))
+                }
+                hits
+            }
+            runOnUiThread {
+                val hits = result.getOrNull()
+                if (hits == null) {
+                    snack("Gagal mencari. Periksa koneksi atau proxy.")
+                } else {
+                    Sheet(this, if (site != null) "Ekstensi untuk $site" else "Hasil: $query") {
+                        note("Skrip pengguna pihak ketiga dari greasyfork.org. Hanya skrip tanpa API GM_* yang pasti berfungsi di ModeSL.")
+                        if (hits.isEmpty()) note("Tidak ada hasil.")
+                        hits.forEach { h ->
+                            item(h.name, null, "${h.installs} pemasang · " + h.desc.take(90)) { installExtension(h) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun installExtension(h: ExtHit) {
+        snack("Mengunduh ekstensi…")
+        thread {
+            val code = runCatching { httpGet(h.codeUrl) }.getOrNull()
+            runOnUiThread {
+                if (code == null) { snack("Gagal mengunduh ekstensi"); return@runOnUiThread }
+                val head = code.substringAfter("// ==UserScript==", "").substringBefore("// ==/UserScript==")
+                val meta = Regex("^//\\s*@(\\S+)\\s+(.*)$", RegexOption.MULTILINE).findAll(head)
+                    .map { it.groupValues[1] to it.groupValues[2].trim() }.toList()
+                val name = meta.firstOrNull { it.first == "name" }?.second ?: h.name
+                val atStart = meta.any { it.first == "run-at" && it.second == "document-start" }
+                val patterns = meta.filter { it.first == "match" || it.first == "include" }.map { it.second }
+                val hostRe = Regex("^(\\*\\.)?[a-z0-9.-]+$")
+                val hosts = patterns.mapNotNull { p0 ->
+                    var p = p0.lowercase().removePrefix("*://").removePrefix("https://").removePrefix("http://")
+                    if (p == "*" || p == "*/*") return@mapNotNull "*"
+                    p = p.substringBefore('/').substringBefore(':').trimEnd('*')
+                    if (p.isNotEmpty() && hostRe.matches(p)) p else null
+                }.distinct()
+                if (patterns.isNotEmpty() && hosts.isEmpty()) {
+                    snack("Pola situs skrip ini tidak didukung")
+                    return@runOnUiThread
+                }
+                val warns = ArrayList<String>()
+                if (Regex("\\bGM_|\\bGM\\.|unsafeWindow").containsMatchIn(code)) warns.add("Memakai API GM_* atau unsafeWindow yang belum didukung; kemungkinan tidak berfungsi.")
+                if (meta.any { it.first == "require" }) warns.add("Membutuhkan pustaka luar (@require) yang tidak dimuat.")
+                val where = hosts.ifEmpty { listOf("*") }.joinToString(", ")
+                val msg = "Berjalan di: " + where + "\n\nSkrip pihak ketiga akan berjalan di halaman situs tersebut. Pasang hanya yang Anda percayai." +
+                    (if (warns.isEmpty()) "\n\nTidak terdeteksi API yang tidak didukung." else "\n\nPeringatan:\n- " + warns.joinToString("\n- "))
+                MaterialAlertDialogBuilder(this).setTitle(name).setMessage(msg)
+                    .setPositiveButton("Pasang") { _, _ ->
+                        scripts.save(UserScript("g_" + h.id, name, hosts.ifEmpty { listOf("*") }.joinToString(","), code, true, atStart, false))
+                        snack("Terpasang. Muat ulang halaman.")
+                    }
+                    .setNegativeButton("Batal", null).show()
+            }
+        }
+    }
+
+    // ---------- Mode Pengembang (dikunci PIN lokal)
+
+    private var suUnlocked = false
+    private val reqLog = ArrayDeque<String>()
+
+    private fun logRequest(r: WebResourceRequest) {
+        synchronized(reqLog) {
+            reqLog.addLast(r.method + " " + (r.url.host ?: "") + (r.url.path ?: "").take(60))
+            while (reqLog.size > 80) reqLog.removeFirst()
+        }
+    }
+
+    private fun pinHash(pin: String, salt: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+    private fun setPin(after: () -> Unit) {
+        prompt("Buat PIN Super User", "Minimal 4 angka", "", "PIN hanya disimpan di perangkat ini, dalam bentuk hash.") { v ->
+            if (v.length < 4 || !v.all { it.isDigit() }) { snack("PIN minimal 4 angka"); return@prompt }
+            val salt = java.util.UUID.randomUUID().toString()
+            prefs.suPin = salt + ":" + pinHash(v, salt)
+            suUnlocked = true
+            after()
+        }
+    }
+
+    private fun openDev() {
+        if (suUnlocked) { showDev(); return }
+        if (prefs.suPin.isEmpty()) { setPin { showDev() }; return }
+        prompt("PIN Super User", "PIN", "") { v ->
+            val salt = prefs.suPin.substringBefore(':')
+            if (pinHash(v, salt) == prefs.suPin.substringAfter(':')) { suUnlocked = true; showDev() }
+            else snack("PIN salah")
+        }
+    }
+
+    private fun showDev() {
+        Sheet(this, "Mode Pengembang") {
+            note("Alat untuk menguji situs dan jaringan. Tidak ada login akun dan tidak menjalankan sistem operasi lain; hanya mengubah cara ModeSL tampil dan terhubung.")
+            section("Identitas peramban")
+            val uaNames = listOf("Bawaan (Android)", "Desktop Windows (Chrome)", "iPhone (Safari)")
+            item("User-Agent", uaNames[prefs.uaMode.coerceIn(0, 2)], "Yang dilaporkan ke situs. Chrome memakai kode yang sama untuk Windows 10 dan 11.") {
+                choose("User-Agent", uaNames, prefs.uaMode) { i ->
+                    prefs.uaMode = i
+                    tabs.forEach { t -> t.web.settings.userAgentString = if (t.desktop) (if (i == 1) WIN_UA else DESKTOP_UA) else uaFor() }
+                    refresh()
+                }
+            }
+            section("Jaringan")
+            val presets = listOf(
+                "Orbot (Tor)" to "socks5://127.0.0.1:9050",
+                "Cloudflare WARP (mode proxy)" to "socks5://127.0.0.1:40000",
+                "Clash / V2Ray lokal" to "socks5://127.0.0.1:7890"
+            )
+            item("Preset proxy", prefs.proxyUrl) {
+                choose("Preset proxy", presets.map { it.first }, presets.indexOfFirst { it.second == prefs.proxyUrl }) { i ->
+                    prefs.proxyUrl = presets[i].second
+                    if (route == Route.PROXY) { route = Route.DIRECT; withRoute(Route.PROXY) { } }
+                    refresh()
+                }
+            }
+            item("Alamat proxy kustom") { editProxy { refresh() } }
+            toggle("Nonaktifkan cache", prefs.noCache, "Selalu ambil ulang dari jaringan") {
+                prefs.noCache = it
+                tabs.forEach { t -> t.web.settings.cacheMode = if (it) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT }
+            }
+            section("Pemeriksaan")
+            toggle("Debug WebView lewat USB", prefs.debugWeb, "Buka chrome://inspect di komputer. Matikan bila tidak dipakai.") {
+                prefs.debugWeb = it
+                WebView.setWebContentsDebuggingEnabled(it)
+            }
+            item("Catatan permintaan", null, "Aktif saat Debug WebView menyala. Hanya di memori, tidak disimpan.") {
+                dismiss()
+                val lines = synchronized(reqLog) { reqLog.toList().asReversed() }
+                Sheet(this@MainActivity, "Catatan permintaan") {
+                    if (lines.isEmpty()) note("Kosong. Nyalakan Debug WebView lalu buka halaman.")
+                    lines.forEach { note(it) }
+                }
+            }
+            section("Keamanan")
+            item("Ubah PIN") { dismiss(); setPin { showDev() } }
+            item("Kunci sekarang") { suUnlocked = false; dismiss() }
         }
     }
 
@@ -1343,13 +1589,6 @@ class MainActivity : AppCompatActivity() {
             item("Mesin pencari", ENGINES[prefs.searchEngine.coerceIn(0, ENGINES.size - 1)].first) {
                 choose("Mesin pencari", ENGINES.map { it.first }, prefs.searchEngine) { prefs.searchEngine = it; refresh() }
             }
-            item("Tema", listOf("Sistem", "Terang", "Gelap")[prefs.theme.coerceIn(0, 2)]) {
-                choose("Tema", listOf("Ikuti sistem", "Terang", "Gelap"), prefs.theme) {
-                    dismiss()
-                    prefs.theme = it
-                    AppCompatDelegate.setDefaultNightMode(nightMode())
-                }
-            }
 
             section("Akses otomatis")
             toggle("Buka situs terblokir otomatis", prefs.autoRoute,
@@ -1371,6 +1610,12 @@ class MainActivity : AppCompatActivity() {
             item("Perbarui daftar blokir") { updateList() }
             toggle("Hanya HTTPS", prefs.httpsOnly, "Naikkan http:// ke https:// otomatis") { prefs.httpsOnly = it }
             toggle("Kirim sinyal Jangan Lacak", prefs.sendDnt) { prefs.sendDnt = it }
+            toggle("Penelusuran Aman Google", prefs.safeBrowsing,
+                "Peringatan situs berbahaya, tetapi alamat situs dicek ke server Google. Mati = tidak ada data keluar.") {
+                prefs.safeBrowsing = it
+                tabs.forEach { t -> applySafety(t.web) }
+            }
+            toggle("Hapus data saat keluar", prefs.clearOnExit, "Riwayat, cookie, dan cache dihapus saat aplikasi ditutup") { prefs.clearOnExit = it }
             item("Hapus data penelusuran") {
                 MaterialAlertDialogBuilder(act).setTitle("Hapus data penelusuran?")
                     .setMessage("Riwayat, cookie, cache, dan data situs akan dihapus.")
@@ -1378,22 +1623,25 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Batal", null).show()
             }
 
+            section("Performa")
+            toggle("Hemat RAM", prefs.ramSaver,
+                "Bersihkan cache saat memori hampir habis. Tab di latar belakang tetap aktif.") { prefs.ramSaver = it }
+
             section("Aksesibilitas")
             textSizeRow()
             toggle("Izinkan zoom di semua situs", prefs.forceZoom, "Mengabaikan situs yang mengunci zoom") { prefs.forceZoom = it }
             toggle("Kontras tinggi", prefs.highContrast, "Teks lebih tajam, tautan bergaris bawah") { prefs.highContrast = it }
             toggle("Jarak teks lega", prefs.looseText, "Spasi huruf, kata, dan baris lebih longgar") { prefs.looseText = it }
-            toggle("Mode gelap untuk halaman web", prefs.darkPages) {
-                prefs.darkPages = it
-                tabs.forEach { t -> applyDark(t.web) }
-            }
             item("Bacakan halaman", null, "Teks halaman dibacakan oleh mesin suara perangkat") { dismiss(); toggleSpeak() }
 
             section("Ekstensi")
             item("Kelola ekstensi") { dismiss(); showExtensions() }
 
+            section("Pengembang")
+            item("Mode Pengembang (Super User)", null, "Dikunci PIN di perangkat ini") { dismiss(); openDev() }
+
             section("Tentang")
-            item("ModeSL by Reka", "2.0.0") { }
+            item("ModeSL by Reka", "2.1.0") { }
         }
     }
 
@@ -1473,6 +1721,10 @@ class MainActivity : AppCompatActivity() {
             "Brave" to "https://search.brave.com/search?q=",
             "Ecosia" to "https://www.ecosia.org/search?q="
         )
+        private const val WIN_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        private const val IOS_UA =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
@@ -1492,10 +1744,9 @@ class MainActivity : AppCompatActivity() {
             "var x=c.querySelectorAll(t);for(var k=0;k<x.length;k++)x[k].remove();});" +
             "var t=document.title.replace(/</g,'&lt;');" +
             "document.head.innerHTML='<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" +
-            "body{background:#fbf7ee;color:#222;font:20px/1.7 Georgia,serif;margin:0}" +
-            "@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}" +
+            "body{background:#111;color:#ddd;font:20px/1.7 Georgia,serif;margin:0}" +
             "#mlr{max-width:42em;margin:auto;padding:24px 18px}img{max-width:100%;height:auto}" +
-            "a{color:#0a66c2}h1{font:700 1.6em/1.3 sans-serif}</style>';" +
+            "a{color:#5aa9ff}h1{font:700 1.6em/1.3 sans-serif}</style>';" +
             "document.body.removeAttribute('style');document.body.className='';" +
             "document.body.innerHTML='<div id=\"mlr\"><h1>'+t+'</h1></div>';" +
             "document.getElementById('mlr').appendChild(c);window.scrollTo(0,0);return 'OK';})();"

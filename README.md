@@ -1,4 +1,4 @@
-# ModeSL by Reka 2.0
+# ModeSL by Reka 2.1
 
 Browser Android bergaya Safari: tab, bilah alamat di bawah, halaman awal Favorit, akses situs terblokir otomatis, ekstensi skrip, dan fitur aksesibilitas.
 
@@ -38,3 +38,15 @@ Selain DNS gagal / koneksi direset / sertifikat palsu, kini juga dikenali:
 - Halaman blokir ISP/pemerintah (nama host dan teks halaman pendek, mis. "Internet Positif", "Komdigi").
 - Koneksi menggantung tanpa kemajuan selama 15 detik (pemblokiran diam-diam).
 - Bila lewat proxy hasilnya tetap halaman blokir/403, situs tidak diingat sebagai "butuh proxy".
+
+## Perubahan v2.1.0
+- Tampilan selalu gelap (mode terang dihapus); halaman web digelapkan otomatis.
+- Cari ekstensi gratis dari Greasy Fork (kata kunci atau khusus situs yang sedang dibuka), dengan peringatan kompatibilitas sebelum dipasang.
+- Pengaturan → Pengembang: Mode Pengembang dikunci PIN lokal (User-Agent, preset proxy, cache, debug USB, catatan permintaan).
+- Ikon baru: kompas orisinal dengan tulisan "Reka".
+- Keamanan dan hemat RAM: Penelusuran Aman Google mati bawaan, hapus data saat keluar (opsional), jeda halaman di latar belakang, bersihkan cache saat memori menipis, tanpa autoplay media.
+
+## Perubahan v2.2.1
+- Tab di latar belakang tidak dijeda lagi; berpindah tab atau meminimalkan aplikasi tidak memutus koneksi.
+- Rute proxy tidak diubah saat berpindah tab.
+- Mode gelap permanen: tanpa pilihan terang, halaman web selalu digelapkan.

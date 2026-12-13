@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="accent">#007AFF</color>
-    <color name="bg">#F2F2F7</color>
-    <color name="bar">#F9F9FB</color>
-    <color name="pill">#E5E5EA</color>
-    <color name="card">#FFFFFF</color>
-    <color name="label">#000000</color>
+    <color name="accent">#0A84FF</color>
+    <color name="bg">#000000</color>
+    <color name="bar">#1C1C1E</color>
+    <color name="pill">#2C2C2E</color>
+    <color name="card">#1C1C1E</color>
+    <color name="label">#FFFFFF</color>
     <color name="secondary">#8E8E93</color>
-    <color name="separator">#C6C6C8</color>
+    <color name="separator">#38383A</color>
 </resources>

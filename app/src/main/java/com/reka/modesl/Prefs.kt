@@ -44,14 +44,23 @@ class Prefs(ctx: Context) {
 
     // Umum
     var searchEngine by IntPref(sp, "search_engine", 0)
-    var theme by IntPref(sp, "theme", 0) // 0 sistem, 1 terang, 2 gelap
 
     // Aksesibilitas
     var textZoom by IntPref(sp, "text_zoom", 100)
     var forceZoom by BoolPref(sp, "force_zoom", false)
     var highContrast by BoolPref(sp, "high_contrast", false)
     var looseText by BoolPref(sp, "loose_text", false)
-    var darkPages by BoolPref(sp, "dark_pages", false)
+
+    // Keamanan dan hemat RAM
+    var ramSaver by BoolPref(sp, "ram_saver", true)
+    var clearOnExit by BoolPref(sp, "clear_on_exit", false)
+    var safeBrowsing by BoolPref(sp, "safe_browsing", false)
+
+    // Mode Pengembang (dikunci PIN lokal)
+    var suPin by StrPref(sp, "su_pin", "")
+    var uaMode by IntPref(sp, "ua_mode", 0) // 0 bawaan, 1 desktop Windows, 2 iPhone
+    var debugWeb by BoolPref(sp, "debug_web", false)
+    var noCache by BoolPref(sp, "no_cache", false)
 
     companion object {
         const val DEFAULT_PROXY = "socks5://127.0.0.1:9050"
