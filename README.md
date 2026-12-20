@@ -38,6 +38,11 @@ Daftar unduhan tersedia di Perpustakaan > Unduhan; unduhan langsung memakai peng
 
 ModeSL dapat mengizinkan autofill sandi dari penyedia Android yang dipilih pengguna. ModeSL tidak menyimpan atau membaca sandi; cakupan antarprofil mengikuti penyedia autofill sistem.
 
+## Pembaruan aplikasi
+Pilih Pengaturan > Periksa pembaruan aplikasi. ModeSL memeriksa GitHub Releases dan memverifikasi package ID, versi, serta sertifikat penandatangan sebelum membuka penginstal Android. Android tetap meminta konfirmasi instalasi; instalasi diam-diam tidak diizinkan aplikasi biasa.
+
+Untuk menerbitkan pembaruan, buka Settings repo > Secrets and variables > Actions dan tambahkan secrets `MODE_SL_KEYSTORE_BASE64` (file keystore dalam Base64), `MODE_SL_KEYSTORE_PASSWORD`, `MODE_SL_KEY_ALIAS`, dan `MODE_SL_KEY_PASSWORD` menggunakan keystore yang sama dengan versi terpasang. Lalu dorong tag versi seperti `v2.2.0`; workflow membuat rilis dengan aset `ModeSL.apk` dan menaikkan version code otomatis. Jangan bagikan atau commit file keystore maupun kata sandinya. Tanpa sertifikat yang sama, Android mengharuskan aplikasi lama dicopot sebelum memasang APK baru.
+
 ## Privasi
 Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
 

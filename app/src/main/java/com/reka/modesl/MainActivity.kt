@@ -150,6 +150,19 @@ class MainActivity : AppCompatActivity() {
         pendingDownload = null
         if (ok) p?.invoke() else snack("Izin penyimpanan ditolak")
     }
+    private var pendingUpdateApk: File? = null
+    private val installSourceLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apk = pendingUpdateApk
+            pendingUpdateApk = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                packageManager.canRequestPackageInstalls() && apk != null
+            ) {
+                launchUpdateInstaller(apk)
+            } else if (apk != null) {
+                snack("Izin instalasi belum diaktifkan.")
+            }
+        }
 
     private val baseUa: String by lazy {
         WebSettings.getDefaultUserAgent(this).replace("; wv", "").replace(" Version/4.0", "")
@@ -2133,7 +2146,67 @@ class MainActivity : AppCompatActivity() {
             item("Mode Pengembang (Super User)", null, "Dikunci PIN di perangkat ini") { dismiss(); openDev() }
 
             section("Tentang")
+            item("Periksa pembaruan aplikasi") { dismiss(); checkForAppUpdate() }
             item("ModeSL by Reka", "2.1.0") { }
+        }
+    }
+
+    private fun checkForAppUpdate() {
+        snack("Memeriksa pembaruan ModeSL…")
+        thread {
+            var message: String? = null
+            var apk: File? = null
+            try {
+                val release = AppUpdater.latestRelease()
+                val installedVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                if (!AppUpdater.isNewerTag(release.tag, installedVersion)) {
+                    message = "ModeSL sudah menggunakan versi terbaru."
+                } else {
+                    apk = AppUpdater.downloadAndValidate(this, release)
+                }
+            } catch (e: Exception) {
+                message = e.message ?: "Pemeriksaan pembaruan gagal."
+            }
+            runOnUiThread {
+                if (apk != null) requestUpdateInstall(apk!!)
+                else snack(message ?: "Pemeriksaan pembaruan gagal.")
+            }
+        }
+    }
+
+    private fun requestUpdateInstall(apk: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingUpdateApk = apk
+            try {
+                installSourceLauncher.launch(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: ActivityNotFoundException) {
+                pendingUpdateApk = null
+                snack("Aktifkan izin memasang aplikasi dari sumber ini di Pengaturan Android.")
+            }
+            return
+        }
+        launchUpdateInstaller(apk)
+    }
+
+    private fun launchUpdateInstaller(apk: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", apk)
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (e: ActivityNotFoundException) {
+            snack("Penginstal paket Android tidak tersedia.")
+        } catch (e: IllegalArgumentException) {
+            snack("File pembaruan tidak dapat dibagikan dengan aman.")
+        } catch (e: SecurityException) {
+            snack("Android menolak membuka penginstal. Periksa izin pemasangan aplikasi.")
         }
     }
 

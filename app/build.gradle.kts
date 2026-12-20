@@ -3,6 +3,19 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val signingStorePath = providers.environmentVariable("MODE_SL_KEYSTORE_PATH").orNull
+val signingStorePassword = providers.environmentVariable("MODE_SL_KEYSTORE_PASSWORD").orNull
+val signingKeyAlias = providers.environmentVariable("MODE_SL_KEY_ALIAS").orNull
+val signingKeyPassword = providers.environmentVariable("MODE_SL_KEY_PASSWORD").orNull
+val hasReleaseSigning = !signingStorePath.isNullOrBlank() &&
+    !signingStorePassword.isNullOrBlank() &&
+    !signingKeyAlias.isNullOrBlank() &&
+    !signingKeyPassword.isNullOrBlank()
+val workflowVersionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
+val workflowVersionName = providers.environmentVariable("GITHUB_REF_NAME").orNull
+    ?.takeIf { it.matches(Regex("v\\d+(\\.\\d+)*")) }
+    ?.removePrefix("v")
+
 android {
     namespace = "com.reka.modesl"
     compileSdk = 35
@@ -11,15 +24,30 @@ android {
         applicationId = "com.reka.modesl"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = maxOf(3, workflowVersionCode ?: 3)
+        versionName = workflowVersionName ?: "2.1.0"
+    }
+
+    signingConfigs {
+        create("distribution") {
+            if (hasReleaseSigning) {
+                storeFile = file(signingStorePath!!)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("distribution")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("distribution")
         }
     }
     compileOptions {
