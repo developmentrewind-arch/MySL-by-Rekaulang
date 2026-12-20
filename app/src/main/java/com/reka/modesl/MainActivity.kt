@@ -2110,7 +2110,7 @@ class MainActivity : AppCompatActivity() {
             }
             item("Pilih penyedia sandi Android") {
                 try {
-                    startActivity(Intent(Settings.ACTION_AUTOFILL_SETTINGS))
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
                 } catch (_: ActivityNotFoundException) {
                     snack("Pengaturan autofill tidak tersedia di perangkat ini.")
                 }
