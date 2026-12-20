@@ -31,7 +31,7 @@ Setelah PIN benar, ModeSL membuka pemilih profil browser. Setiap profil memiliki
 Profil terisolasi memerlukan Android System WebView yang mendukung profil multipel. Saat profil dibuka, ModeSL memakai proxy yang dikonfigurasi untuk semua situs dan memeriksa IP keluarnya melalui `ipapi.co`; layanan tersebut menerima permintaan IP/lokasi melalui proxy. Lokasi IP hanyalah perkiraan dan tidak mengubah GPS. Situs tetap tunduk pada dukungan WebView, koneksi, dan kebijakan situs.
 
 ## Video mini
-Saat video HTML mulai diputar, ModeSL mengecilkannya menjadi pemutar mengambang di dalam halaman dengan kontrol jeda, volume, dan tutup. Kontrol berjalan di halaman yang sama tanpa polling berkala. Pengalihan yang terdeteksi sebagai iklan diblokir agar tidak mengganti halaman video; CAPTCHA tetap dapat dimuat dan harus diselesaikan secara normal.
+Saat video HTML mulai diputar, ModeSL mengecilkannya menjadi pemutar mengambang di dalam halaman dengan kontrol jeda, volume, ubah ukuran, dan tutup/kembalikan ukuran. Kontrol berjalan di halaman yang sama tanpa polling berkala. Pengalihan yang terdeteksi sebagai iklan diblokir agar tidak mengganti halaman video; CAPTCHA tetap dapat dimuat dan harus diselesaikan secara normal.
 
 ## Privasi
 Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
