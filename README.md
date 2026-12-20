@@ -25,6 +25,11 @@ Ekstensi berupa skrip pengguna (JavaScript) per situs, mirip Tampermonkey. Bawaa
 ## Aksesibilitas
 Ukuran teks 50-300%, zoom paksa di semua situs, kontras tinggi, jarak teks lega, mode gelap halaman, tampilan pembaca, bacakan halaman (text-to-speech), cari di halaman, semua tombol punya deskripsi untuk TalkBack dan area sentuh minimal 48dp.
 
+## Mode Super User
+Setelah PIN benar, ModeSL membuka tab dengan profil WebView terpisah: cookie, penyimpanan situs, riwayat, dan markah tidak bercampur dengan mode biasa. Tab baru dan pop-up web tetap memakai profil ini; tautan web tetap dimuat di browser, sedangkan tautan `tel:`, `mailto:`, dan `sms:` tidak dialihkan ke aplikasi lain. Pengaturan aksesibilitas browser tetap tersedia.
+
+Mode ini memerlukan Android System WebView yang mendukung profil multipel. Situs tetap tunduk pada dukungan WebView, koneksi, dan kebijakan situs; browser tidak dapat menjamin semua situs selalu bisa diakses.
+
 ## Privasi
 Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
 

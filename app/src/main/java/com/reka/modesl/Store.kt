@@ -5,8 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Penyimpanan data pengguna (markah, riwayat, sesi tab, aturan situs, ekstensi) dalam JSON. */
-class Store(ctx: Context) {
-    private val sp = ctx.getSharedPreferences("modesl_data", Context.MODE_PRIVATE)
+class Store(ctx: Context, name: String = "modesl_data") {
+    private val sp = ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     data class Bookmark(val title: String, val url: String, val fav: Boolean)
     data class Visit(val title: String, val url: String, val time: Long)

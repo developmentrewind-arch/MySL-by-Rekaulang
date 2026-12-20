@@ -34,6 +34,7 @@ class TabAdapter(
         val t = tabs[position]
         val hostName = (Uri.parse(t.url).host ?: "").removePrefix("www.")
         h.title.text = when {
+            t.isStart && t.isSuperUser -> "Halaman Awal · Super User"
             t.isStart -> "Halaman Awal"
             t.title.isNotEmpty() -> t.title
             hostName.isNotEmpty() -> hostName

@@ -72,6 +72,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -94,6 +95,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var store: Store
+    private lateinit var superUserStore: Store
     private lateinit var router: Router
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var scripts: ScriptManager
@@ -133,6 +135,9 @@ class MainActivity : AppCompatActivity() {
         cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
     }
 
+    private fun cookieManagerFor(t: Tab): CookieManager =
+        if (t.isSuperUser) WebViewCompat.getProfile(t.web).cookieManager else CookieManager.getInstance()
+
     private var pendingDownload: (() -> Unit)? = null
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val p = pendingDownload
@@ -154,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         store = Store(this)
+        superUserStore = Store(this, "modesl_superuser_data")
         router = Router(store, prefs)
         scripts = ScriptManager(store)
         adBlockOn = prefs.adBlock
@@ -242,9 +248,13 @@ class MainActivity : AppCompatActivity() {
 
     // ============================================================ Tab
 
-    private fun newTab(select: Boolean = true): Tab {
+    private fun newTab(
+        select: Boolean = true,
+        superUser: Boolean = ::cur.isInitialized && cur.isSuperUser
+    ): Tab {
         val web = WebView(this)
-        val t = Tab(web)
+        if (superUser) WebViewCompat.setProfile(web, SUPER_USER_PROFILE)
+        val t = Tab(web, superUser)
         configure(t)
         tabs.add(t)
         if (select) selectTab(t)
@@ -254,11 +264,11 @@ class MainActivity : AppCompatActivity() {
     private fun restoreTabs() {
         val (urls, idx) = store.session()
         if (urls.isEmpty()) {
-            newTab()
+            newTab(superUser = false)
             return
         }
         urls.forEach { u ->
-            val t = newTab(select = false)
+            val t = newTab(select = false, superUser = false)
             t.url = u
             t.isStart = u.isEmpty()
         }
@@ -267,8 +277,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveSession() {
         if (tabs.isEmpty() || !::cur.isInitialized) return
-        store.saveSession(tabs.map { if (it.isStart) "" else it.url }, tabs.indexOf(cur).coerceAtLeast(0))
+        val regularTabs = tabs.filterNot { it.isSuperUser }
+        store.saveSession(
+            regularTabs.map { if (it.isStart) "" else it.url },
+            regularTabs.indexOf(cur).coerceAtLeast(0)
+        )
     }
+
+    private fun storeFor(tab: Tab): Store = if (tab.isSuperUser) superUserStore else store
 
     private fun selectTab(t: Tab) {
         if (::cur.isInitialized && cur !== t && tabs.contains(cur)) snapshot(cur)
@@ -289,14 +305,26 @@ class MainActivity : AppCompatActivity() {
         (t.web.parent as? ViewGroup)?.removeView(t.web)
         t.web.destroy()
         if (tabs.isEmpty()) {
-            newTab()
+            newTab(superUser = false)
         } else if (t === cur) {
-            selectTab(tabs[minOf(i, tabs.size - 1)])
+            val sameProfileTabs = tabs.filter { it.isSuperUser == t.isSuperUser }
+            if (sameProfileTabs.isNotEmpty()) {
+                selectTab(sameProfileTabs[minOf(i, sameProfileTabs.size - 1)])
+            } else if (t.isSuperUser) {
+                suUnlocked = false
+                selectTab(tabs.first { !it.isSuperUser })
+            } else {
+                newTab(superUser = false)
+            }
         }
     }
 
-    private fun openInNewTab(url: String, select: Boolean = true) {
-        val t = newTab(select)
+    private fun openInNewTab(
+        url: String,
+        select: Boolean = true,
+        superUser: Boolean = cur.isSuperUser
+    ) {
+        val t = newTab(select, superUser)
         go(t, url)
     }
 
@@ -355,10 +383,12 @@ class MainActivity : AppCompatActivity() {
         }
         val list = v.findViewById<RecyclerView>(R.id.tabs_list)
         val count = v.findViewById<TextView>(R.id.tabs_count)
-        fun updateCount() { count.text = "${tabs.size} Tab" }
+        val contextTabs = tabs.filter { it.isSuperUser == cur.isSuperUser }.toMutableList()
+        fun updateCount() { count.text = "${contextTabs.size} Tab" }
         lateinit var adapter: TabAdapter
-        adapter = TabAdapter(tabs, { cur }, { t -> selectTab(t); d.dismiss() }, { t ->
+        adapter = TabAdapter(contextTabs, { cur }, { t -> selectTab(t); d.dismiss() }, { t ->
             closeTab(t)
+            contextTabs.remove(t)
             updateCount()
             adapter.notifyDataSetChanged()
         })
@@ -404,11 +434,12 @@ class MainActivity : AppCompatActivity() {
         web.setBackgroundColor(Color.BLACK)
         applyDark(web)
         applySafety(web)
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        val cookieManager = cookieManagerFor(t)
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(web, false)
         web.webViewClient = TabClient(t)
         web.webChromeClient = TabChrome(t)
-        web.setDownloadListener { url, ua, cd, mime, _ -> download(url, ua, cd, mime) }
+        web.setDownloadListener { url, ua, cd, mime, _ -> download(t, url, ua, cd, mime) }
         web.setOnLongClickListener { onLongPress(web) }
         web.setFindListener { ord, total, _ ->
             findCount.text = if (total == 0) "0" else "${ord + 1}/$total"
@@ -459,7 +490,11 @@ class MainActivity : AppCompatActivity() {
             val scheme = u.scheme ?: return true
             when (scheme) {
                 "http", "https" -> { /* lanjut */ }
-                "tel", "mailto", "sms" -> { openExternal(u); return true }
+                "tel", "mailto", "sms" -> {
+                    if (t.isSuperUser) snack("Tautan aplikasi tidak dibuka dari Mode Super User.")
+                    else openExternal(u)
+                    return true
+                }
                 else -> return true
             }
             if (!request.isForMainFrame) return false
@@ -523,7 +558,7 @@ class MainActivity : AppCompatActivity() {
             injectAll(t, true)
             injectAll(t, false)
             if (!t.isStart && url.startsWith("http")) {
-                store.addVisit(t.title.ifEmpty { Uri.parse(url).host ?: url }, url)
+                storeFor(t).addVisit(t.title.ifEmpty { Uri.parse(url).host ?: url }, url)
             }
         }
 
@@ -583,7 +618,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false
-            val nt = newTab()
+            val nt = newTab(superUser = t.isSuperUser)
             nt.isStart = false
             nt.loaded = true
             showCurrent()
@@ -894,8 +929,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildStart() {
         startBox.removeAllViews()
-        startBox.addView(tv("Favorit", 22f, cLabel(), true))
-        val favs = store.bookmarks().filter { it.fav }
+        startBox.addView(tv(if (cur.isSuperUser) "Mode Super User" else "Favorit", 22f, cLabel(), true))
+        if (cur.isSuperUser) {
+            startBox.addView(tv("Profil web dan data penjelajahan terpisah", 14f, cSecondary()))
+        }
+        val favs = storeFor(cur).bookmarks().filter { it.fav }
         favs.chunked(4).forEach { items ->
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
@@ -954,7 +992,8 @@ class MainActivity : AppCompatActivity() {
             MaterialAlertDialogBuilder(this)
                 .setTitle(b.title)
                 .setItems(arrayOf("Hapus dari Favorit", "Hapus markah")) { _, i ->
-                    if (i == 0) store.addBookmark(b.title, b.url, false) else store.removeBookmark(b.url)
+                    val currentStore = storeFor(cur)
+                    if (i == 0) currentStore.addBookmark(b.title, b.url, false) else currentStore.removeBookmark(b.url)
                     buildStart()
                 }.show()
             true
@@ -967,7 +1006,7 @@ class MainActivity : AppCompatActivity() {
     private fun showPageMenu() {
         val t = cur
         val host = if (t.isStart) null else Uri.parse(t.url).host
-        Sheet(this, host?.removePrefix("www.") ?: "ModeSL") {
+        Sheet(this, if (t.isSuperUser) "Super User" else host?.removePrefix("www.") ?: "ModeSL") {
             textSizeRow()
             if (host != null) {
                 section("Halaman ini")
@@ -979,16 +1018,19 @@ class MainActivity : AppCompatActivity() {
                 item(if (speaking) "Berhenti membaca" else "Bacakan halaman") { dismiss(); toggleSpeak() }
                 item("Cari di halaman") { dismiss(); openFind() }
                 item("Tambah ke Favorit") {
-                    store.addBookmark(t.title.ifEmpty { host }, t.url, true)
+                    storeFor(t).addBookmark(t.title.ifEmpty { host }, t.url, true)
                     dismiss(); snack("Ditambahkan ke Favorit")
                 }
                 item("Tambah markah") {
-                    store.addBookmark(t.title.ifEmpty { host }, t.url, false)
+                    storeFor(t).addBookmark(t.title.ifEmpty { host }, t.url, false)
                     dismiss(); snack("Markah tersimpan")
                 }
                 item("Salin tautan") { copyText(t.url); dismiss(); snack("Tautan disalin") }
             }
             section("ModeSL")
+            if (t.isSuperUser) {
+                item("Keluar Mode Super User") { dismiss(); exitSuperUser() }
+            }
             item("Ekstensi") { dismiss(); showExtensions() }
             item("Pengaturan") { dismiss(); showSettings() }
         }
@@ -1207,7 +1249,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (image != null) {
             opt("Buka gambar di tab baru") { openInNewTab(image) }
-            opt("Simpan gambar") { download(image, null, null, null) }
+            opt("Simpan gambar") { download(cur, image, null, null, null) }
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(link ?: image)
@@ -1230,15 +1272,15 @@ class MainActivity : AppCompatActivity() {
         try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (e: ActivityNotFoundException) { /* abaikan */ }
     }
 
-    private fun download(url: String, ua: String?, cd: String?, mime: String?) {
+    private fun download(t: Tab, url: String, ua: String?, cd: String?, mime: String?) {
         if (!url.startsWith("http")) { snack("Jenis unduhan ini belum didukung"); return }
         val name = URLUtil.guessFileName(url, cd, mime)
-        if (route == Route.PROXY) { downloadViaProxy(url, ua, name); return }
+        if (route == Route.PROXY) { downloadViaProxy(t, url, ua, name); return }
         val run: () -> Unit = {
             try {
                 val req = DownloadManager.Request(Uri.parse(url))
                 req.setMimeType(mime)
-                req.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                req.addRequestHeader("Cookie", cookieManagerFor(t).getCookie(url) ?: "")
                 req.addRequestHeader("User-Agent", ua ?: baseUa)
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
@@ -1257,11 +1299,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** DownloadManager tidak memakai proxy WebView, jadi unduhan lewat proxy dikerjakan sendiri agar IP tidak bocor. */
-    private fun downloadViaProxy(url: String, ua: String?, name: String) {
+    private fun downloadViaProxy(t: Tab, url: String, ua: String?, name: String) {
         val pu = Uri.parse(prefs.proxyUrl)
         val type = if (pu.scheme?.startsWith("socks") == true) Proxy.Type.SOCKS else Proxy.Type.HTTP
         val px = Proxy(type, InetSocketAddress.createUnresolved(pu.host ?: "127.0.0.1", pu.port))
-        val cookie = CookieManager.getInstance().getCookie(url)
+        val cookie = cookieManagerFor(t).getCookie(url)
         snack("Mengunduh lewat proxy: $name")
         thread {
             val msg = try {
@@ -1296,7 +1338,8 @@ class MainActivity : AppCompatActivity() {
             }
             box.addView(seg)
             if (libSection == 0) {
-                val list = store.bookmarks()
+                val currentStore = storeFor(cur)
+                val list = currentStore.bookmarks()
                 if (list.isEmpty()) note("Belum ada markah.")
                 list.forEach { b ->
                     item(b.title, null, b.url) { dismiss(); navigate(b.url) }
@@ -1304,22 +1347,23 @@ class MainActivity : AppCompatActivity() {
                         MaterialAlertDialogBuilder(act)
                             .setTitle(b.title)
                             .setItems(arrayOf(if (b.fav) "Keluarkan dari Favorit" else "Jadikan Favorit", "Hapus")) { _, i ->
-                                if (i == 0) store.addBookmark(b.title, b.url, !b.fav) else store.removeBookmark(b.url)
+                                if (i == 0) currentStore.addBookmark(b.title, b.url, !b.fav) else currentStore.removeBookmark(b.url)
                                 refresh()
                             }.show()
                         true
                     }
                 }
             } else {
-                val list = store.visits()
+                val currentStore = storeFor(cur)
+                val list = currentStore.visits()
                 if (list.isEmpty()) note("Riwayat kosong.")
                 list.take(100).forEach { v ->
                     item(v.title, null, v.url) { dismiss(); navigate(v.url) }
                     box.getChildAt(box.childCount - 1).setOnLongClickListener {
-                        store.removeVisit(v.url); refresh(); true
+                        currentStore.removeVisit(v.url); refresh(); true
                     }
                 }
-                if (list.isNotEmpty()) item("Hapus semua riwayat") { store.clearHistory(); refresh() }
+                if (list.isNotEmpty()) item("Hapus semua riwayat") { currentStore.clearHistory(); refresh() }
             }
         }
     }
@@ -1497,17 +1541,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun openDev() {
         if (suUnlocked) { showDev(); return }
-        if (prefs.suPin.isEmpty()) { setPin { showDev() }; return }
+        if (prefs.suPin.isEmpty()) { setPin { enterSuperUser() }; return }
         prompt("PIN Super User", "PIN", "") { v ->
             val salt = prefs.suPin.substringBefore(':')
-            if (pinHash(v, salt) == prefs.suPin.substringAfter(':')) { suUnlocked = true; showDev() }
+            if (pinHash(v, salt) == prefs.suPin.substringAfter(':')) { suUnlocked = true; enterSuperUser() }
             else snack("PIN salah")
         }
     }
 
+    private fun enterSuperUser() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            snack("Profil terisolasi perlu Android System WebView versi terbaru.")
+            showDev()
+            return
+        }
+        val tab = tabs.firstOrNull { it.isSuperUser } ?: newTab(superUser = true)
+        selectTab(tab)
+        snack("Mode Super User aktif dengan cookie dan riwayat terpisah.")
+    }
+
+    private fun exitSuperUser() {
+        suUnlocked = false
+        tabs.filter { it.isSuperUser }.toList().forEach(::closeTab)
+        val regularTab = tabs.firstOrNull { !it.isSuperUser }
+        if (regularTab == null) newTab(superUser = false) else selectTab(regularTab)
+    }
+
     private fun showDev() {
-        Sheet(this, "Mode Pengembang") {
-            note("Alat untuk menguji situs dan jaringan. Tidak ada login akun dan tidak menjalankan sistem operasi lain; hanya mengubah cara ModeSL tampil dan terhubung.")
+        Sheet(this, "Super User") {
+            note("Mode Super User memakai profil web terpisah, bukan akses root/OS. Ketersediaan situs tetap bergantung pada WebView dan kebijakan situs.")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                item("Buka penjelajahan Super User") { dismiss(); enterSuperUser() }
+            }
             section("Identitas peramban")
             val uaNames = listOf("Bawaan (Android)", "Desktop Windows (Chrome)", "iPhone (Safari)")
             item("User-Agent", uaNames[prefs.uaMode.coerceIn(0, 2)], "Yang dilaporkan ke situs. Chrome memakai kode yang sama untuk Windows 10 dan 11.") {
@@ -1550,7 +1615,7 @@ class MainActivity : AppCompatActivity() {
             }
             section("Keamanan")
             item("Ubah PIN") { dismiss(); setPin { showDev() } }
-            item("Kunci sekarang") { suUnlocked = false; dismiss() }
+            item("Kunci sekarang") { dismiss(); exitSuperUser() }
         }
     }
 
@@ -1733,6 +1798,13 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
         store.clearHistory()
+        superUserStore.clearHistory()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            ProfileStore.getInstance().getProfile(SUPER_USER_PROFILE)?.let { profile ->
+                profile.cookieManager.removeAllCookies(null)
+                profile.webStorage.deleteAllData()
+            }
+        }
     }
 
     private fun snack(msg: String) {
@@ -1740,6 +1812,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val SUPER_USER_PROFILE = "modesl-superuser"
+
         private val ENGINES = listOf(
             "DuckDuckGo" to "https://duckduckgo.com/?q=",
             "Google" to "https://www.google.com/search?q=",
