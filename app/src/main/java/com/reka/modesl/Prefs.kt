@@ -63,6 +63,7 @@ class Prefs(ctx: Context) {
     var uaMode by IntPref(sp, "ua_mode", 0) // 0 bawaan, 1 desktop Windows, 2 iPhone
     var debugWeb by BoolPref(sp, "debug_web", false)
     var noCache by BoolPref(sp, "no_cache", false)
+    var systemAutofill by BoolPref(sp, "system_autofill", true)
 
     companion object {
         const val DEFAULT_PROXY = "socks5://127.0.0.1:9050"

@@ -10,6 +10,16 @@ class Store(ctx: Context, name: String = "modesl_data") {
 
     data class Bookmark(val title: String, val url: String, val fav: Boolean)
     data class Visit(val title: String, val url: String, val time: Long)
+    data class DownloadItem(
+        val id: String,
+        val name: String,
+        val url: String,
+        val viaProxy: Boolean,
+        val path: String = "",
+        val status: String = "queued",
+        val downloaded: Long = 0,
+        val total: Long = 0
+    )
 
     private fun arr(key: String): JSONArray =
         try { JSONArray(sp.getString(key, null) ?: "[]") } catch (e: Exception) { JSONArray() }
@@ -91,6 +101,63 @@ class Store(ctx: Context, name: String = "modesl_data") {
 
     fun clearHistory() {
         sp.edit().remove("history").apply()
+    }
+
+    // ------------------------------------------------------------ Unduhan
+    fun downloads(): MutableList<DownloadItem> {
+        val a = arr("downloads")
+        return MutableList(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            DownloadItem(
+                o.optString("id"),
+                o.optString("name"),
+                o.optString("url"),
+                o.optBoolean("proxy"),
+                o.optString("path"),
+                o.optString("status", "queued"),
+                o.optLong("downloaded"),
+                o.optLong("total")
+            )
+        }
+    }
+
+    fun saveDownload(item: DownloadItem) {
+        val list = downloads()
+        val index = list.indexOfFirst { it.id == item.id }
+        if (index >= 0) list[index] = item else list.add(0, item)
+        val a = JSONArray()
+        list.forEach {
+            a.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("url", it.url)
+                    .put("proxy", it.viaProxy)
+                    .put("path", it.path)
+                    .put("status", it.status)
+                    .put("downloaded", it.downloaded)
+                    .put("total", it.total)
+            )
+        }
+        put("downloads", a)
+    }
+
+    fun removeDownload(id: String) {
+        val a = JSONArray()
+        downloads().filterNot { it.id == id }.forEach {
+            a.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("url", it.url)
+                    .put("proxy", it.viaProxy)
+                    .put("path", it.path)
+                    .put("status", it.status)
+                    .put("downloaded", it.downloaded)
+                    .put("total", it.total)
+            )
+        }
+        put("downloads", a)
     }
 
     // ------------------------------------------------------------ Sesi tab

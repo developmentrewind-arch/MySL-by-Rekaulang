@@ -16,6 +16,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.provider.Settings
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
@@ -63,6 +64,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -88,6 +90,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.net.URLConnection
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -118,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var findCount: TextView
 
     private val tabs = mutableListOf<Tab>()
+    private val activeProxyDownloads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private lateinit var cur: Tab
     private var route = Route.DIRECT
 
@@ -425,6 +429,11 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun configure(t: Tab) {
         val web = t.web
+        web.importantForAutofill = if (prefs.systemAutofill) {
+            View.IMPORTANT_FOR_AUTOFILL_YES
+        } else {
+            View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
         web.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         with(web.settings) {
             javaScriptEnabled = true
@@ -1308,12 +1317,15 @@ class MainActivity : AppCompatActivity() {
                 req.setMimeType(mime)
                 req.addRequestHeader("Cookie", cookieManagerFor(t).getCookie(url) ?: "")
                 req.addRequestHeader("User-Agent", ua ?: baseUa)
+                req.setTitle(name)
+                req.setDescription(Uri.parse(url).host ?: url)
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-                (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                val id = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                storeFor(t).saveDownload(Store.DownloadItem(id.toString(), name, url, false))
                 snack("Mengunduh $name")
             } catch (e: Exception) {
-                snack("Gagal memulai unduhan")
+                snack("Gagal memulai unduhan: ${e.message ?: "kesalahan tidak diketahui"}")
             }
         }
         if (Build.VERSION.SDK_INT < 29 &&
@@ -1325,26 +1337,110 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** DownloadManager tidak memakai proxy WebView, jadi unduhan lewat proxy dikerjakan sendiri agar IP tidak bocor. */
-    private fun downloadViaProxy(t: Tab, url: String, ua: String?, name: String) {
+    private fun downloadViaProxy(
+        t: Tab,
+        url: String,
+        ua: String?,
+        name: String,
+        existing: Store.DownloadItem? = null
+    ) {
         val pu = Uri.parse(prefs.proxyUrl)
         val type = if (pu.scheme?.startsWith("socks") == true) Proxy.Type.SOCKS else Proxy.Type.HTTP
         val px = Proxy(type, InetSocketAddress.createUnresolved(pu.host ?: "127.0.0.1", pu.port))
         val cookie = cookieManagerFor(t).getCookie(url)
-        snack("Mengunduh lewat proxy: $name")
+        val downloads = storeFor(t)
+        val id = existing?.id ?: java.util.UUID.randomUUID().toString()
+        val safeName = name.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "download" }
+        val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "downloads")
+        if (!dir.exists() && !dir.mkdirs()) {
+            snack("Tidak dapat menyiapkan folder unduhan.")
+            return
+        }
+        val part = existing?.path?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: File(dir, "$id-$safeName.part")
+        val output = File(dir, "$id-$safeName")
+        val record = existing?.copy(path = part.absolutePath, status = "queued")
+            ?: Store.DownloadItem(id, safeName, url, true, part.absolutePath)
+        if (!activeProxyDownloads.add(id)) {
+            snack("Unduhan ini sedang berjalan.")
+            return
+        }
+        downloads.saveDownload(record)
+        snack(if (part.length() > 0) "Melanjutkan unduhan lewat proxy: $safeName" else "Mengunduh lewat proxy: $safeName")
         thread {
+            var connection: HttpURLConnection? = null
+            var progressRecord = record.copy(status = "downloading", downloaded = part.length())
+            downloads.saveDownload(progressRecord)
             val msg = try {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
-                val out = File(dir, name)
-                val c = URL(url).openConnection(px) as HttpURLConnection
-                c.connectTimeout = 20000
-                c.readTimeout = 30000
-                c.setRequestProperty("User-Agent", ua ?: baseUa)
-                if (cookie != null) c.setRequestProperty("Cookie", cookie)
-                c.inputStream.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
-                c.disconnect()
-                "Tersimpan di ${out.absolutePath}"
+                connection = URL(url).openConnection(px) as HttpURLConnection
+                connection.connectTimeout = 20000
+                connection.readTimeout = 30000
+                connection.setRequestProperty("User-Agent", ua ?: baseUa)
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                if (cookie != null) connection.setRequestProperty("Cookie", cookie)
+                val existingBytes = part.length()
+                if (existingBytes > 0) connection.setRequestProperty("Range", "bytes=$existingBytes-")
+                val response = connection.responseCode
+                if (response !in 200..299) throw java.io.IOException("HTTP $response")
+                val append = existingBytes > 0 && response == HttpURLConnection.HTTP_PARTIAL
+                if (append && connection.getHeaderField("Content-Range")?.startsWith("bytes $existingBytes-") != true) {
+                    throw java.io.IOException("Server mengembalikan rentang byte yang tidak sesuai")
+                }
+                if (existingBytes > 0 && !append) part.delete()
+                val startBytes = if (append) existingBytes else 0L
+                val length = connection.contentLengthLong
+                val total = if (length >= 0) startBytes + length else 0L
+                var downloaded = startBytes
+                var lastSavedAt = System.currentTimeMillis()
+                connection.inputStream.buffered().use { input ->
+                    java.io.FileOutputStream(part, append).buffered().use { outputStream ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            outputStream.write(buffer, 0, count)
+                            downloaded += count
+                            val now = System.currentTimeMillis()
+                            if (downloaded - progressRecord.downloaded >= 512 * 1024 || now - lastSavedAt >= 750) {
+                                progressRecord = progressRecord.copy(
+                                    status = "downloading",
+                                    downloaded = downloaded,
+                                    total = total
+                                )
+                                downloads.saveDownload(progressRecord)
+                                progressRecord = progressRecord.copy(downloaded = downloaded)
+                                lastSavedAt = now
+                            }
+                        }
+                    }
+                }
+                if (output.exists()) output.delete()
+                if (!part.renameTo(output)) {
+                    part.copyTo(output, overwrite = true)
+                    if (!part.delete()) throw java.io.IOException("Gagal membersihkan file sementara")
+                }
+                downloads.saveDownload(
+                    progressRecord.copy(
+                        path = output.absolutePath,
+                        status = "complete",
+                        downloaded = output.length(),
+                        total = if (total > 0) total else output.length()
+                    )
+                )
+                "Unduhan selesai: $safeName"
             } catch (e: Exception) {
-                "Unduhan lewat proxy gagal"
+                downloads.saveDownload(
+                    progressRecord.copy(
+                        status = "paused",
+                        downloaded = part.length(),
+                        path = part.absolutePath
+                    )
+                )
+                "Unduhan dijeda: ${e.message ?: "kesalahan jaringan"}. Ketuk daftar Unduhan untuk melanjutkan."
+            } finally {
+                connection?.disconnect()
+                activeProxyDownloads.remove(id)
             }
             runOnUiThread { snack(msg) }
         }
@@ -1356,7 +1452,7 @@ class MainActivity : AppCompatActivity() {
         Sheet(this, "") {
             val seg = LinearLayout(act)
             seg.orientation = LinearLayout.HORIZONTAL
-            listOf("Markah", "Riwayat").forEachIndexed { idx, label ->
+            listOf("Markah", "Riwayat", "Unduhan").forEachIndexed { idx, label ->
                 val t = tv(label, 18f, if (libSection == idx) cAccent() else cSecondary(), libSection == idx)
                 t.setPadding(0, dp(12), dp(28), dp(12))
                 t.setOnClickListener { libSection = idx; refresh() }
@@ -1379,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
                         true
                     }
                 }
-            } else {
+            } else if (libSection == 1) {
                 val currentStore = storeFor(cur)
                 val list = currentStore.visits()
                 if (list.isEmpty()) note("Riwayat kosong.")
@@ -1390,7 +1486,144 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (list.isNotEmpty()) item("Hapus semua riwayat") { currentStore.clearHistory(); refresh() }
+            } else {
+                val currentStore = storeFor(cur)
+                item("Buka pengelola unduhan Android") {
+                    dismiss()
+                    openSystemDownloads()
+                }
+                item("Perbarui progres") {
+                    dismiss()
+                    showLibrary()
+                }
+                note("Unduhan langsung dapat dilanjutkan otomatis oleh Android. Unduhan lewat proxy bisa dilanjutkan dari file sementara.")
+                val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                val list = currentStore.downloads().asReversed()
+                if (list.isEmpty()) note("Belum ada unduhan dari profil ini.")
+                list.forEach { record ->
+                    val summary = downloadSummary(record, manager)
+                    item(record.name, summary, record.url) {
+                        dismiss()
+                        if (record.viaProxy) {
+                            if (record.status == "complete") openProxyDownload(record)
+                            else downloadViaProxy(cur, record.url, null, record.name, record)
+                        } else {
+                            val id = record.id.toLongOrNull()
+                            val progress = id?.let { queryDownload(manager, it) }
+                            when (progress?.status) {
+                                DownloadManager.STATUS_SUCCESSFUL -> openSystemDownload(manager, id!!)
+                                DownloadManager.STATUS_FAILED -> {
+                                    currentStore.removeDownload(record.id)
+                                    manager.remove(id!!)
+                                    download(cur, record.url, null, null, null)
+                                }
+                                null -> {
+                                    currentStore.removeDownload(record.id)
+                                    download(cur, record.url, null, null, null)
+                                }
+                                else -> openSystemDownloads()
+                            }
+                        }
+                    }
+                    box.getChildAt(box.childCount - 1).setOnLongClickListener {
+                        if (record.viaProxy && activeProxyDownloads.contains(record.id)) {
+                            snack("Unduhan yang sedang berjalan tidak dapat dihapus.")
+                        } else {
+                            if (record.viaProxy) File(record.path).delete()
+                            else record.id.toLongOrNull()?.let { manager.remove(it) }
+                            currentStore.removeDownload(record.id)
+                            refresh()
+                        }
+                        true
+                    }
+                }
             }
+        }
+    }
+
+    private data class DownloadProgress(val status: Int, val downloaded: Long, val total: Long)
+
+    private fun queryDownload(manager: DownloadManager, id: Long): DownloadProgress? {
+        val cursor = manager.query(DownloadManager.Query().setFilterById(id)) ?: return null
+        cursor.use {
+            if (!it.moveToFirst()) return null
+            return DownloadProgress(
+                it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            )
+        }
+    }
+
+    private fun downloadSummary(download: Store.DownloadItem, manager: DownloadManager): String {
+        if (download.viaProxy) {
+            val percent = if (download.total > 0) "${(download.downloaded * 100 / download.total).coerceIn(0, 100)}%" else ""
+            return when (download.status) {
+                "complete" -> "Selesai · ${formatBytes(download.downloaded)}"
+                "downloading" -> "Mengunduh lewat proxy · $percent ${formatBytes(download.downloaded)}"
+                "paused" -> "Dijeda · $percent ${formatBytes(download.downloaded)} · ketuk untuk lanjut"
+                else -> "Menunggu"
+            }
+        }
+        val id = download.id.toLongOrNull() ?: return "Status tidak tersedia"
+        val progress = queryDownload(manager, id) ?: return "Tidak ditemukan · ketuk untuk mencoba lagi"
+        val percent = if (progress.total > 0) "${(progress.downloaded * 100 / progress.total).coerceIn(0, 100)}%" else ""
+        return when (progress.status) {
+            DownloadManager.STATUS_PENDING -> "Menunggu · $percent"
+            DownloadManager.STATUS_RUNNING -> "Mengunduh · $percent ${formatBytes(progress.downloaded)}"
+            DownloadManager.STATUS_PAUSED -> "Dijeda oleh Android · $percent"
+            DownloadManager.STATUS_SUCCESSFUL -> "Selesai · ${formatBytes(if (progress.total > 0) progress.total else progress.downloaded)}"
+            else -> "Gagal · ketuk untuk mencoba lagi"
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
+        bytes >= 1024L * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024))
+        bytes >= 1024 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    private fun openSystemDownloads() {
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (_: ActivityNotFoundException) {
+            snack("Pengelola unduhan Android tidak tersedia di perangkat ini.")
+        }
+    }
+
+    private fun openSystemDownload(manager: DownloadManager, id: Long) {
+        val uri = manager.getUriForDownloadedFile(id)
+        if (uri == null) {
+            snack("File unduhan tidak ditemukan.")
+            return
+        }
+        val type = manager.getMimeTypeForDownloadedFile(id) ?: "*/*"
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (_: ActivityNotFoundException) {
+            snack("Tidak ada aplikasi untuk membuka file ini.")
+        }
+    }
+
+    private fun openProxyDownload(download: Store.DownloadItem) {
+        val file = File(download.path)
+        if (!file.isFile) {
+            snack("File tidak ditemukan.")
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val type = URLConnection.guessContentTypeFromName(download.name) ?: "*/*"
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (_: ActivityNotFoundException) {
+            snack("Tidak ada aplikasi untuk membuka file ini.")
         }
     }
 
@@ -1848,6 +2081,27 @@ class MainActivity : AppCompatActivity() {
             item("Perbarui daftar blokir") { updateList() }
             toggle("Hanya HTTPS", prefs.httpsOnly, "Naikkan http:// ke https:// otomatis") { prefs.httpsOnly = it }
             toggle("Kirim sinyal Jangan Lacak", prefs.sendDnt) { prefs.sendDnt = it }
+            toggle(
+                "Autofill penyedia sandi Android",
+                prefs.systemAutofill,
+                "Gunakan penyedia autofill sistem; ModeSL tidak menyimpan sandi."
+            ) {
+                prefs.systemAutofill = it
+                tabs.forEach { tab ->
+                    tab.web.importantForAutofill = if (it) {
+                        View.IMPORTANT_FOR_AUTOFILL_YES
+                    } else {
+                        View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    }
+                }
+            }
+            item("Pilih penyedia sandi Android") {
+                try {
+                    startActivity(Intent(Settings.ACTION_AUTOFILL_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    snack("Pengaturan autofill tidak tersedia di perangkat ini.")
+                }
+            }
             toggle("Penelusuran Aman Google", prefs.safeBrowsing,
                 "Peringatan situs berbahaya, tetapi alamat situs dicek ke server Google. Mati = tidak ada data keluar.") {
                 prefs.safeBrowsing = it

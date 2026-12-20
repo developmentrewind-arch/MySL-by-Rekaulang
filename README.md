@@ -33,11 +33,16 @@ Profil terisolasi memerlukan Android System WebView yang mendukung profil multip
 ## Video mini
 Saat video HTML mulai diputar, ModeSL mengecilkannya menjadi pemutar mengambang di dalam halaman dengan kontrol jeda, volume, ubah ukuran, dan tutup/kembalikan ukuran. Kontrol berjalan di halaman yang sama tanpa polling berkala. Pengalihan yang terdeteksi sebagai iklan diblokir agar tidak mengganti halaman video; CAPTCHA tetap dapat dimuat dan harus diselesaikan secara normal.
 
+## Unduhan dan autofill
+Daftar unduhan tersedia di Perpustakaan > Unduhan; unduhan langsung memakai pengelola Android untuk progres, notifikasi, pembukaan file, dan pemulihan otomatis setelah jeda jaringan. Unduhan lewat proxy dicatat per profil dan dapat dilanjutkan dari file sementara jika server mendukung HTTP Range.
+
+ModeSL dapat mengizinkan autofill sandi dari penyedia Android yang dipilih pengguna. ModeSL tidak menyimpan atau membaca sandi; cakupan antarprofil mengikuti penyedia autofill sistem.
+
 ## Privasi
 Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
 
 ## Belum ada
-Tab privat terpisah (WebView tidak mengisolasi cookie per tab), sinkronisasi, pengelola kata sandi, daftar unduhan dalam aplikasi, API GM_* untuk skrip.
+Tab privat terpisah (WebView tidak mengisolasi cookie per tab), sinkronisasi, brankas sandi bawaan, API GM_* untuk skrip.
 
 ## Deteksi blokir otomatis (v2.1)
 Selain DNS gagal / koneksi direset / sertifikat palsu, kini juga dikenali:
