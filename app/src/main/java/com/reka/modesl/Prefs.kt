@@ -58,6 +58,8 @@ class Prefs(ctx: Context) {
 
     // Mode Pengembang (dikunci PIN lokal)
     var suPin by StrPref(sp, "su_pin", "")
+    var suProfiles by StrPref(sp, "su_profiles", "")
+    var suProxyRestore by StrPref(sp, "su_proxy_restore", "")
     var uaMode by IntPref(sp, "ua_mode", 0) // 0 bawaan, 1 desktop Windows, 2 iPhone
     var debugWeb by BoolPref(sp, "debug_web", false)
     var noCache by BoolPref(sp, "no_cache", false)

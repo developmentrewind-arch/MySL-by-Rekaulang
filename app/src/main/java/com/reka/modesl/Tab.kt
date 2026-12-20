@@ -4,7 +4,8 @@ import android.graphics.Bitmap
 import android.webkit.WebView
 import androidx.webkit.ScriptHandler
 
-class Tab(val web: WebView, val isSuperUser: Boolean = false) {
+class Tab(val web: WebView, val profileId: String? = null, val profileLabel: String? = null) {
+    val isSuperUser: Boolean get() = profileId != null
     var title = ""
     var url = ""
     var thumb: Bitmap? = null

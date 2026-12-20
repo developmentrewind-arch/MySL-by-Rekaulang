@@ -34,13 +34,17 @@ class TabAdapter(
         val t = tabs[position]
         val hostName = (Uri.parse(t.url).host ?: "").removePrefix("www.")
         h.title.text = when {
-            t.isStart && t.isSuperUser -> "Halaman Awal · Super User"
+            t.isStart && t.isSuperUser -> "Halaman Awal · ${t.profileLabel ?: "Profil"}"
             t.isStart -> "Halaman Awal"
             t.title.isNotEmpty() -> t.title
             hostName.isNotEmpty() -> hostName
             else -> "Tab"
         }
-        h.host.text = if (t.isStart) "Favorit" else hostName
+        h.host.text = when {
+            t.isSuperUser && t.isStart -> t.profileLabel ?: "Profil terpisah"
+            t.isStart -> "Favorit"
+            else -> hostName
+        }
         h.thumb.setImageBitmap(t.thumb)
         h.thumb.visibility = if (t.thumb == null) View.GONE else View.VISIBLE
         h.card.strokeWidth = if (t === current()) (3 * h.card.resources.displayMetrics.density).toInt() else 0

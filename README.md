@@ -26,9 +26,12 @@ Ekstensi berupa skrip pengguna (JavaScript) per situs, mirip Tampermonkey. Bawaa
 Ukuran teks 50-300%, zoom paksa di semua situs, kontras tinggi, jarak teks lega, mode gelap halaman, tampilan pembaca, bacakan halaman (text-to-speech), cari di halaman, semua tombol punya deskripsi untuk TalkBack dan area sentuh minimal 48dp.
 
 ## Mode Super User
-Setelah PIN benar, ModeSL membuka tab dengan profil WebView terpisah: cookie, penyimpanan situs, riwayat, dan markah tidak bercampur dengan mode biasa. Tab baru dan pop-up web tetap memakai profil ini; tautan web tetap dimuat di browser, sedangkan tautan `tel:`, `mailto:`, dan `sms:` tidak dialihkan ke aplikasi lain. Pengaturan aksesibilitas browser tetap tersedia.
+Setelah PIN benar, ModeSL membuka pemilih profil browser. Setiap profil memiliki cookie, penyimpanan situs, riwayat, dan markah terpisah. Profil-profil tetap berada dalam browser yang sama; tautan web tidak dialihkan ke aplikasi lain. Tautan `tel:`, `mailto:`, dan `sms:` tidak dibuka dari mode ini. Pengaturan aksesibilitas browser tetap tersedia.
 
-Mode ini memerlukan Android System WebView yang mendukung profil multipel. Situs tetap tunduk pada dukungan WebView, koneksi, dan kebijakan situs; browser tidak dapat menjamin semua situs selalu bisa diakses.
+Profil terisolasi memerlukan Android System WebView yang mendukung profil multipel. Saat profil dibuka, ModeSL memakai proxy yang dikonfigurasi untuk semua situs dan memeriksa IP keluarnya melalui `ipapi.co`; layanan tersebut menerima permintaan IP/lokasi melalui proxy. Lokasi IP hanyalah perkiraan dan tidak mengubah GPS. Situs tetap tunduk pada dukungan WebView, koneksi, dan kebijakan situs.
+
+## Video mini
+Saat video HTML mulai diputar, ModeSL mengecilkannya menjadi pemutar mengambang di dalam halaman dengan kontrol jeda, volume, dan tutup. Kontrol berjalan di halaman yang sama tanpa polling berkala. Pengalihan yang terdeteksi sebagai iklan diblokir agar tidak mengganti halaman video; CAPTCHA tetap dapat dimuat dan harus diselesaikan secara normal.
 
 ## Privasi
 Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.

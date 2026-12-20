@@ -93,10 +93,12 @@ import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
+    private data class BrowserProfile(val id: String, val name: String)
+
     private lateinit var prefs: Prefs
     private lateinit var store: Store
-    private lateinit var superUserStore: Store
     private lateinit var router: Router
+    private val profileStores = mutableMapOf<String, Store>()
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var scripts: ScriptManager
 
@@ -153,13 +155,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
+        if (prefs.suProxyRestore.isNotEmpty()) {
+            prefs.proxyAll = prefs.suProxyRestore == "1"
+            prefs.suProxyRestore = ""
+        }
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
 
         store = Store(this)
-        superUserStore = Store(this, "modesl_superuser_data")
         router = Router(store, prefs)
         scripts = ScriptManager(store)
         adBlockOn = prefs.adBlock
@@ -250,11 +255,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun newTab(
         select: Boolean = true,
-        superUser: Boolean = ::cur.isInitialized && cur.isSuperUser
+        profile: BrowserProfile? = if (::cur.isInitialized) profileFor(cur) else null
     ): Tab {
         val web = WebView(this)
-        if (superUser) WebViewCompat.setProfile(web, SUPER_USER_PROFILE)
-        val t = Tab(web, superUser)
+        if (profile != null) {
+            ProfileStore.getInstance().getOrCreateProfile(profile.id)
+            WebViewCompat.setProfile(web, profile.id)
+        }
+        val t = Tab(web, profile?.id, profile?.name)
         configure(t)
         tabs.add(t)
         if (select) selectTab(t)
@@ -264,11 +272,11 @@ class MainActivity : AppCompatActivity() {
     private fun restoreTabs() {
         val (urls, idx) = store.session()
         if (urls.isEmpty()) {
-            newTab(superUser = false)
+            newTab(profile = null)
             return
         }
         urls.forEach { u ->
-            val t = newTab(select = false, superUser = false)
+            val t = newTab(select = false, profile = null)
             t.url = u
             t.isStart = u.isEmpty()
         }
@@ -284,7 +292,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun storeFor(tab: Tab): Store = if (tab.isSuperUser) superUserStore else store
+    private fun storeFor(tab: Tab): Store = tab.profileId?.let { id ->
+        profileStores.getOrPut(id) { Store(this, "modesl_profile_$id") }
+    } ?: store
+
+    private fun profileFor(tab: Tab): BrowserProfile? {
+        val id = tab.profileId ?: return null
+        return BrowserProfile(id, tab.profileLabel ?: profileList().firstOrNull { it.id == id }?.name ?: "Profil")
+    }
 
     private fun selectTab(t: Tab) {
         if (::cur.isInitialized && cur !== t && tabs.contains(cur)) snapshot(cur)
@@ -305,16 +320,16 @@ class MainActivity : AppCompatActivity() {
         (t.web.parent as? ViewGroup)?.removeView(t.web)
         t.web.destroy()
         if (tabs.isEmpty()) {
-            newTab(superUser = false)
+            newTab(profile = null)
         } else if (t === cur) {
-            val sameProfileTabs = tabs.filter { it.isSuperUser == t.isSuperUser }
+            val sameProfileTabs = tabs.filter { it.profileId == t.profileId }
             if (sameProfileTabs.isNotEmpty()) {
                 selectTab(sameProfileTabs[minOf(i, sameProfileTabs.size - 1)])
             } else if (t.isSuperUser) {
                 suUnlocked = false
-                selectTab(tabs.first { !it.isSuperUser })
+                selectTab(tabs.firstOrNull { !it.isSuperUser } ?: tabs.first())
             } else {
-                newTab(superUser = false)
+                newTab(profile = null)
             }
         }
     }
@@ -322,9 +337,9 @@ class MainActivity : AppCompatActivity() {
     private fun openInNewTab(
         url: String,
         select: Boolean = true,
-        superUser: Boolean = cur.isSuperUser
+        profile: BrowserProfile? = if (::cur.isInitialized) profileFor(cur) else null
     ) {
-        val t = newTab(select, superUser)
+        val t = newTab(select, profile)
         go(t, url)
     }
 
@@ -383,7 +398,7 @@ class MainActivity : AppCompatActivity() {
         }
         val list = v.findViewById<RecyclerView>(R.id.tabs_list)
         val count = v.findViewById<TextView>(R.id.tabs_count)
-        val contextTabs = tabs.filter { it.isSuperUser == cur.isSuperUser }.toMutableList()
+        val contextTabs = tabs.filter { it.profileId == cur.profileId }.toMutableList()
         fun updateCount() { count.text = "${contextTabs.size} Tab" }
         lateinit var adapter: TabAdapter
         adapter = TabAdapter(contextTabs, { cur }, { t -> selectTab(t); d.dismiss() }, { t ->
@@ -499,6 +514,11 @@ class MainActivity : AppCompatActivity() {
             }
             if (!request.isForMainFrame) return false
             val host = u.host
+            val pathAndQuery = u.encodedPath.orEmpty() + u.encodedQuery?.let { "?$it" }.orEmpty()
+            if (adBlockOn && AdBlocker.isAdUrl(host, pathAndQuery)) {
+                AdBlocker.blockedCount.incrementAndGet()
+                return true
+            }
             if (router.isBlockPage(host)) {
                 tryProxyFallback(t)
                 return true
@@ -532,6 +552,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             injectAdBlocker(t)
+            injectMiniPlayer(t)
             injectAll(t, true)
         }
 
@@ -554,6 +575,7 @@ class MainActivity : AppCompatActivity() {
             disarmWatchdog(t)
             if (t.isError) return
             injectAdBlocker(t)
+            injectMiniPlayer(t)
             checkBlockedContent(t, url)
             injectAll(t, true)
             injectAll(t, false)
@@ -618,7 +640,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false
-            val nt = newTab(superUser = t.isSuperUser)
+            val nt = newTab(profile = profileFor(t))
             nt.isStart = false
             nt.loaded = true
             showCurrent()
@@ -801,6 +823,10 @@ class MainActivity : AppCompatActivity() {
         if (adBlockOn && !t.isError && !t.isStart) {
             t.web.evaluateJavascript(AdBlocker.cosmeticScript, null)
         }
+    }
+
+    private fun injectMiniPlayer(t: Tab) {
+        if (!t.isError && !t.isStart) t.web.evaluateJavascript(VIDEO_MINI_PLAYER_JS, null)
     }
 
     private fun reachable(url: String, cb: (Boolean) -> Unit) {
@@ -1517,6 +1543,7 @@ class MainActivity : AppCompatActivity() {
 
     private var suUnlocked = false
     private val reqLog = ArrayDeque<String>()
+    private var proxyAllBeforeSuperUser: Boolean? = null
 
     private fun logRequest(r: WebResourceRequest) {
         synchronized(reqLog) {
@@ -1528,6 +1555,51 @@ class MainActivity : AppCompatActivity() {
     private fun pinHash(pin: String, salt: String): String =
         java.security.MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    private fun profileList(): List<BrowserProfile> {
+        val saved = runCatching {
+            val array = org.json.JSONArray(prefs.suProfiles)
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                BrowserProfile(item.getString("id"), item.getString("name"))
+            }
+        }.getOrDefault(emptyList())
+        if (saved.isNotEmpty()) return saved
+        val initial = listOf(BrowserProfile(DEFAULT_SUPER_USER_PROFILE, "Super User"))
+        saveProfileList(initial)
+        return initial
+    }
+
+    private fun saveProfileList(profiles: List<BrowserProfile>) {
+        val array = org.json.JSONArray()
+        profiles.forEach { array.put(JSONObject().put("id", it.id).put("name", it.name)) }
+        prefs.suProfiles = array.toString()
+    }
+
+    private fun chooseSuperUserProfile() {
+        val profiles = profileList()
+        val options = profiles.map { it.name } + "＋ Tambah profil"
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Pilih profil browser")
+            .setItems(options.toTypedArray()) { _, index ->
+                if (index < profiles.size) enterSuperUser(profiles[index])
+                else prompt("Tambah profil browser", "Nama profil") { name ->
+                    if (name.isBlank()) return@prompt
+                    if (profiles.any { it.name.equals(name, ignoreCase = true) }) {
+                        snack("Nama profil sudah digunakan")
+                        return@prompt
+                    }
+                    val profile = BrowserProfile(
+                        "modesl-" + java.util.UUID.randomUUID().toString().replace("-", ""),
+                        name
+                    )
+                    saveProfileList(profiles + profile)
+                    enterSuperUser(profile)
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
 
     private fun setPin(after: () -> Unit) {
         prompt("Buat PIN Super User", "Minimal 4 angka", "", "PIN hanya disimpan di perangkat ini, dalam bentuk hash.") { v ->
@@ -1541,37 +1613,105 @@ class MainActivity : AppCompatActivity() {
 
     private fun openDev() {
         if (suUnlocked) { showDev(); return }
-        if (prefs.suPin.isEmpty()) { setPin { enterSuperUser() }; return }
+        if (prefs.suPin.isEmpty()) { setPin { chooseSuperUserProfile() }; return }
         prompt("PIN Super User", "PIN", "") { v ->
             val salt = prefs.suPin.substringBefore(':')
-            if (pinHash(v, salt) == prefs.suPin.substringAfter(':')) { suUnlocked = true; enterSuperUser() }
+            if (pinHash(v, salt) == prefs.suPin.substringAfter(':')) { suUnlocked = true; chooseSuperUserProfile() }
             else snack("PIN salah")
         }
     }
 
-    private fun enterSuperUser() {
+    private fun enterSuperUser(profile: BrowserProfile) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             snack("Profil terisolasi perlu Android System WebView versi terbaru.")
-            showDev()
             return
         }
-        val tab = tabs.firstOrNull { it.isSuperUser } ?: newTab(superUser = true)
-        selectTab(tab)
-        snack("Mode Super User aktif dengan cookie dan riwayat terpisah.")
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            snack("WebView perangkat ini tidak mendukung penggunaan proxy untuk lokasi IP.")
+            return
+        }
+        val proxyUri = Uri.parse(prefs.proxyUrl)
+        if (proxyUri.scheme !in setOf("socks5", "socks4", "http", "https") ||
+            proxyUri.host.isNullOrBlank() || proxyUri.port !in 1..65535) {
+            snack("Atur alamat proxy Jakarta yang valid terlebih dahulu.")
+            return
+        }
+        val tab = tabs.firstOrNull { it.profileId == profile.id } ?: newTab(profile = profile)
+        if (proxyAllBeforeSuperUser == null) {
+            proxyAllBeforeSuperUser = prefs.proxyAll
+            prefs.suProxyRestore = if (prefs.proxyAll) "1" else "0"
+        }
+        prefs.proxyAll = true
+        withRoute(Route.PROXY) {
+            selectTab(tab)
+            snack("Profil ${profile.name} aktif; browser memakai proxy yang dikonfigurasi.")
+            checkProxyEgress()
+        }
     }
 
     private fun exitSuperUser() {
         suUnlocked = false
         tabs.filter { it.isSuperUser }.toList().forEach(::closeTab)
-        val regularTab = tabs.firstOrNull { !it.isSuperUser }
-        if (regularTab == null) newTab(superUser = false) else selectTab(regularTab)
+        val regularTab = tabs.firstOrNull { !it.isSuperUser } ?: newTab(profile = null)
+        selectTab(regularTab)
+        proxyAllBeforeSuperUser?.let { previous ->
+            prefs.proxyAll = previous
+            prefs.suProxyRestore = ""
+            proxyAllBeforeSuperUser = null
+            withRoute(router.routeFor(Uri.parse(regularTab.url).host)) {
+                if (!regularTab.isStart && regularTab.url.isNotEmpty()) go(regularTab, regularTab.url)
+            }
+        }
+    }
+
+    private fun checkProxyEgress() {
+        val proxyUri = Uri.parse(prefs.proxyUrl)
+        val host = proxyUri.host
+        val port = proxyUri.port
+        if (host.isNullOrBlank() || port !in 1..65535) {
+            snack("Atur alamat proxy Jakarta yang valid terlebih dahulu.")
+            return
+        }
+        val proxyType = if (proxyUri.scheme?.startsWith("socks") == true) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        val proxy = Proxy(proxyType, InetSocketAddress.createUnresolved(host, port))
+        snack("Memeriksa IP keluar melalui proxy…")
+        thread {
+            val result = try {
+                val connection = URL(IP_GEOLOCATION_URL).openConnection(proxy) as HttpURLConnection
+                connection.connectTimeout = 8000
+                connection.readTimeout = 10000
+                try {
+                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                        throw java.io.IOException("HTTP ${connection.responseCode}")
+                    }
+                    val json = connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+                    val ip = json.optString("ip")
+                    val city = json.optString("city")
+                    val region = json.optString("region")
+                    val country = json.optString("country_name")
+                    if (ip.isBlank()) throw java.io.IOException("Layanan tidak mengembalikan IP")
+                    val location = listOf(city, region, country).filter { it.isNotBlank() }.distinct().joinToString(", ")
+                    if (city.contains("Jakarta", ignoreCase = true) ||
+                        region.contains("Jakarta", ignoreCase = true)) {
+                        "IP keluar $ip · $location (terdeteksi Jakarta)"
+                    } else {
+                        "IP keluar $ip · ${location.ifBlank { "lokasi tidak diketahui" }} (bukan Jakarta)"
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (e: Exception) {
+                "Pemeriksaan IP gagal melalui proxy: ${e.message ?: "koneksi tidak tersedia"}"
+            }
+            runOnUiThread { snack(result) }
+        }
     }
 
     private fun showDev() {
         Sheet(this, "Super User") {
             note("Mode Super User memakai profil web terpisah, bukan akses root/OS. Ketersediaan situs tetap bergantung pada WebView dan kebijakan situs.")
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                item("Buka penjelajahan Super User") { dismiss(); enterSuperUser() }
+                item("Pilih / tambah profil", "${profileList().size} profil") { dismiss(); chooseSuperUserProfile() }
             }
             section("Identitas peramban")
             val uaNames = listOf("Bawaan (Android)", "Desktop Windows (Chrome)", "iPhone (Safari)")
@@ -1592,10 +1732,16 @@ class MainActivity : AppCompatActivity() {
                 choose("Preset proxy", presets.map { it.first }, presets.indexOfFirst { it.second == prefs.proxyUrl }) { i ->
                     prefs.proxyUrl = presets[i].second
                     if (route == Route.PROXY) { route = Route.DIRECT; withRoute(Route.PROXY) { } }
+                    if (cur.isSuperUser) checkProxyEgress()
                     refresh()
                 }
             }
-            item("Alamat proxy kustom") { editProxy { refresh() } }
+            item("Alamat proxy kustom") { editProxy { refresh(); if (cur.isSuperUser) checkProxyEgress() } }
+            item(
+                "Periksa IP keluar",
+                null,
+                "Otomatis melalui proxy saat profil dibuka. ipapi.co menerima permintaan IP/lokasi melalui proxy."
+            ) { checkProxyEgress() }
             toggle("Nonaktifkan cache", prefs.noCache, "Selalu ambil ulang dari jaringan") {
                 prefs.noCache = it
                 tabs.forEach { t -> t.web.settings.cacheMode = if (it) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT }
@@ -1686,7 +1832,8 @@ class MainActivity : AppCompatActivity() {
             }
             item("Aturan situs", "${router.entries().size}") { dismiss(); showRules() }
             toggle("Semua situs lewat proxy", prefs.proxyAll, "Mode Samar IP. Bila proxy mati, halaman tidak dimuat.") { on ->
-                prefs.proxyAll = on
+                prefs.proxyAll = if (cur.isSuperUser) true else on
+                if (cur.isSuperUser && !on) snack("Mode profil aktif memerlukan proxy.")
                 if (!cur.isStart) { cur.retried = false; go(cur, cur.url) }
             }
 
@@ -1798,11 +1945,13 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
         store.clearHistory()
-        superUserStore.clearHistory()
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            ProfileStore.getInstance().getProfile(SUPER_USER_PROFILE)?.let { profile ->
-                profile.cookieManager.removeAllCookies(null)
-                profile.webStorage.deleteAllData()
+            profileList().forEach { browserProfile ->
+                Store(this, "modesl_profile_${browserProfile.id}").clearHistory()
+                ProfileStore.getInstance().getProfile(browserProfile.id)?.let { profile ->
+                    profile.cookieManager.removeAllCookies(null)
+                    profile.webStorage.deleteAllData()
+                }
             }
         }
     }
@@ -1812,7 +1961,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val SUPER_USER_PROFILE = "modesl-superuser"
+        private const val DEFAULT_SUPER_USER_PROFILE = "modesl-superuser"
+        private const val IP_GEOLOCATION_URL = "https://ipapi.co/json/"
 
         private val ENGINES = listOf(
             "DuckDuckGo" to "https://duckduckgo.com/?q=",

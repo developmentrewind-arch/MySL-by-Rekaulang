@@ -68,8 +68,29 @@ object AdBlocker {
     fun size(): Int = domains.size
 
     fun shouldBlockRequest(host: String?, pathAndQuery: String, isMainFrame: Boolean): Boolean {
+        if (isVerificationUrl(host, pathAndQuery)) return false
         if (isBlocked(host)) return true
         return !isMainFrame && adUrlPattern.containsMatchIn(pathAndQuery)
+    }
+
+    fun isAdUrl(host: String?, pathAndQuery: String): Boolean =
+        !isVerificationUrl(host, pathAndQuery) &&
+            (isBlocked(host) || adUrlPattern.containsMatchIn(pathAndQuery))
+
+    private fun isVerificationUrl(host: String?, pathAndQuery: String): Boolean {
+        val h = host?.lowercase() ?: return false
+        val knownProviders = listOf(
+            "recaptcha.net",
+            "hcaptcha.com",
+            "challenges.cloudflare.com",
+            "arkoselabs.com",
+            "funcaptcha.com",
+            "geetest.com"
+        )
+        if (knownProviders.any { h == it || h.endsWith(".$it") }) return true
+        return (h == "google.com" || h.endsWith(".google.com") ||
+            h == "gstatic.com" || h.endsWith(".gstatic.com")) &&
+            pathAndQuery.contains("recaptcha", ignoreCase = true)
     }
 
     fun load(ctx: Context) {
