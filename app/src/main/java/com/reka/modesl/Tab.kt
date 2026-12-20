@@ -16,6 +16,7 @@ class Tab(val web: WebView) {
     var pendingUrl: String? = null
     var errorUrl: String? = null
     var rtc: ScriptHandler? = null
+    var adBlockScript: ScriptHandler? = null
     var watchdog: Runnable? = null
 
     val isError: Boolean get() = errorUrl != null

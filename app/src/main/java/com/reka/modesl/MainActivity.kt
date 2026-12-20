@@ -414,6 +414,7 @@ class MainActivity : AppCompatActivity() {
             findCount.text = if (total == 0) "0" else "${ord + 1}/$total"
         }
         syncRtc(t)
+        syncAdBlocker(t)
     }
 
     private fun applySafety(web: WebView) {
@@ -442,7 +443,11 @@ class MainActivity : AppCompatActivity() {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             if (prefs.debugWeb) logRequest(request)
-            if (adBlockOn && AdBlocker.isBlocked(request.url.host)) {
+            if (adBlockOn && AdBlocker.shouldBlockRequest(
+                    request.url.host,
+                    request.url.encodedPath.orEmpty() + request.url.encodedQuery?.let { "?$it" }.orEmpty(),
+                    request.isForMainFrame
+                )) {
                 AdBlocker.blockedCount.incrementAndGet()
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
@@ -491,6 +496,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
+            injectAdBlocker(t)
             injectAll(t, true)
         }
 
@@ -512,6 +518,7 @@ class MainActivity : AppCompatActivity() {
             }
             disarmWatchdog(t)
             if (t.isError) return
+            injectAdBlocker(t)
             checkBlockedContent(t, url)
             injectAll(t, true)
             injectAll(t, false)
@@ -744,6 +751,21 @@ class MainActivity : AppCompatActivity() {
         t.rtc?.remove()
         t.rtc = null
         if (route == Route.PROXY) t.rtc = WebViewCompat.addDocumentStartJavaScript(t.web, RTC_JS, setOf("*"))
+    }
+
+    private fun syncAdBlocker(t: Tab) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            t.adBlockScript?.remove()
+            t.adBlockScript = if (adBlockOn) {
+                WebViewCompat.addDocumentStartJavaScript(t.web, AdBlocker.cosmeticScript, setOf("*"))
+            } else null
+        }
+    }
+
+    private fun injectAdBlocker(t: Tab) {
+        if (adBlockOn && !t.isError && !t.isStart) {
+            t.web.evaluateJavascript(AdBlocker.cosmeticScript, null)
+        }
     }
 
     private fun reachable(url: String, cb: (Boolean) -> Unit) {
@@ -1606,6 +1628,10 @@ class MainActivity : AppCompatActivity() {
             section("Privasi")
             toggle("Blokir iklan dan pelacak", prefs.adBlock, "${AdBlocker.blockedCount.get()} diblokir sesi ini") {
                 prefs.adBlock = it; adBlockOn = it
+                tabs.forEach { tab ->
+                    syncAdBlocker(tab)
+                    injectAdBlocker(tab)
+                }
             }
             item("Perbarui daftar blokir") { updateList() }
             toggle("Hanya HTTPS", prefs.httpsOnly, "Naikkan http:// ke https:// otomatis") { prefs.httpsOnly = it }

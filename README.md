@@ -26,7 +26,7 @@ Ekstensi berupa skrip pengguna (JavaScript) per situs, mirip Tampermonkey. Bawaa
 Ukuran teks 50-300%, zoom paksa di semua situs, kontras tinggi, jarak teks lega, mode gelap halaman, tampilan pembaca, bacakan halaman (text-to-speech), cari di halaman, semua tombol punya deskripsi untuk TalkBack dan area sentuh minimal 48dp.
 
 ## Privasi
-Blokir iklan/pelacak (daftar bisa diperbarui), HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
+Iklan dan pelacak diblokir otomatis lewat daftar domain, deteksi pola URL iklan, serta penyembunyian elemen iklan yang muncul dinamis. Daftar domain bisa diperbarui dari Pengaturan. HTTPS-only, Do Not Track + Global Privacy Control, cookie pihak ketiga ditolak, lokasi/kamera/mikrofon selalu ditolak, pop-up tanpa interaksi diblokir.
 
 ## Belum ada
 Tab privat terpisah (WebView tidak mengisolasi cookie per tab), sinkronisasi, pengelola kata sandi, daftar unduhan dalam aplikasi, API GM_* untuk skrip.

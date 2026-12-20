@@ -10,11 +10,67 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Pemblokir iklan/pelacak tingkat jaringan (berdasarkan domain, termasuk subdomain). */
 object AdBlocker {
     private const val LIST_URL = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+    private val adUrlPattern = Regex(
+        """(?:^|[/._?&=-])(?:ads|advert|advertising|advertisement|adserver|adservice|pagead|sponsor(?:ed)?|promoted)(?:[/._?&=-]|$)""",
+        RegexOption.IGNORE_CASE
+    )
 
     @Volatile private var domains: Set<String> = emptySet()
     val blockedCount = AtomicInteger(0)
 
+    val cosmeticScript = """
+        (() => {
+          if (window.__modeslAdBlockInstalled) return;
+          window.__modeslAdBlockInstalled = true;
+          const adToken = /(^|[-_\s])(ad|ads|advert|advertisement|sponsor|sponsored|promoted)([-_\s]|$)/i;
+          const selector = [
+            'iframe[src*="doubleclick.net"]',
+            'iframe[src*="googlesyndication.com"]',
+            'iframe[src*="googleadservices.com"]',
+            '[id^="google_ads_"]',
+            '[id^="div-gpt-ad"]',
+            '[data-ad-slot]',
+            '[data-ad-client]',
+            '[data-ad-unit]',
+            '[class~="ad"]',
+            '[class~="ads"]',
+            '[class*="advertisement"]',
+            '[class*="sponsored"]'
+          ].join(',');
+          const hideElement = el => {
+            const label = [
+              el.id,
+              typeof el.className === 'string' ? el.className : '',
+              el.getAttribute('aria-label') || '',
+              el.getAttribute('data-ad') || ''
+            ].join(' ');
+            if ((el.matches(selector) || (adToken.test(label) && !el.querySelector('video')))) {
+              el.style.setProperty('display', 'none', 'important');
+            }
+          };
+          const hide = root => {
+            if (!root || !root.querySelectorAll) return;
+            root.querySelectorAll(selector).forEach(hideElement);
+            root.querySelectorAll('iframe,div,aside,section').forEach(hideElement);
+          };
+          hide(document);
+          new MutationObserver(records => records.forEach(record =>
+            record.addedNodes.forEach(node => {
+              if (node.nodeType === 1) {
+                hideElement(node);
+                hide(node);
+              }
+            })
+          )).observe(document, { childList: true, subtree: true });
+        })();
+    """.trimIndent()
+
     fun size(): Int = domains.size
+
+    fun shouldBlockRequest(host: String?, pathAndQuery: String, isMainFrame: Boolean): Boolean {
+        if (isBlocked(host)) return true
+        return !isMainFrame && adUrlPattern.containsMatchIn(pathAndQuery)
+    }
 
     fun load(ctx: Context) {
         val set = HashSet<String>()
