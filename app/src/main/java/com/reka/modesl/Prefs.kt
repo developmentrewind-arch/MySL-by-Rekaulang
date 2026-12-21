@@ -60,6 +60,8 @@ class Prefs(ctx: Context) {
     var suPin by StrPref(sp, "su_pin", "")
     var suProfiles by StrPref(sp, "su_profiles", "")
     var suProxyRestore by StrPref(sp, "su_proxy_restore", "")
+    /** Super User: bila true, halaman tidak dimuat saat proxy mati (tanpa kebocoran IP). Bila false, otomatis langsung. */
+    var suStrictProxy by BoolPref(sp, "su_strict_proxy", false)
     var uaMode by IntPref(sp, "ua_mode", 0) // 0 bawaan, 1 desktop Windows, 2 iPhone
     var debugWeb by BoolPref(sp, "debug_web", false)
     var noCache by BoolPref(sp, "no_cache", false)

@@ -632,6 +632,12 @@ class MainActivity : AppCompatActivity() {
                 code == ERROR_REDIRECT_LOOP || code == ERROR_PROXY_AUTHENTICATION
             if (route == Route.DIRECT && blockLike && tryProxyFallback(t)) return
             val failing = request.url.toString()
+            if (route == Route.PROXY && t.isSuperUser && !prefs.suStrictProxy && prefs.proxyAll && blockLike) {
+                prefs.proxyAll = false
+                snack("Proxy tidak merespons. Super User dialihkan ke koneksi langsung (IP asli tidak disamarkan).")
+                go(t, failing)
+                return
+            }
             if (route == Route.PROXY && t.retried) router.forget(request.url.host)
             t.errorUrl = failing
             val msg = if (route == Route.PROXY)
@@ -1872,26 +1878,38 @@ class MainActivity : AppCompatActivity() {
             snack("Profil terisolasi perlu Android System WebView versi terbaru.")
             return
         }
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            snack("WebView perangkat ini tidak mendukung penggunaan proxy untuk lokasi IP.")
-            return
-        }
+        val strict = prefs.suStrictProxy
         val proxyUri = Uri.parse(prefs.proxyUrl)
-        if (proxyUri.scheme !in setOf("socks5", "socks4", "http", "https") ||
-            proxyUri.host.isNullOrBlank() || proxyUri.port !in 1..65535) {
-            snack("Atur alamat proxy Jakarta yang valid terlebih dahulu.")
+        val proxyConfigured = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) &&
+            proxyUri.scheme in setOf("socks5", "socks4", "http", "https") &&
+            !proxyUri.host.isNullOrBlank() && proxyUri.port in 1..65535
+        if (strict && !proxyConfigured) {
+            snack("Mode wajib proxy aktif, tetapi alamat proxy belum valid atau WebView tidak mendukung proxy.")
             return
         }
-        val tab = tabs.firstOrNull { it.profileId == profile.id } ?: newTab(profile = profile)
-        if (proxyAllBeforeSuperUser == null) {
-            proxyAllBeforeSuperUser = prefs.proxyAll
-            prefs.suProxyRestore = if (prefs.proxyAll) "1" else "0"
+
+        fun launchProfile(viaProxy: Boolean, message: String) {
+            val tab = tabs.firstOrNull { it.profileId == profile.id } ?: newTab(profile = profile)
+            if (proxyAllBeforeSuperUser == null) {
+                proxyAllBeforeSuperUser = prefs.proxyAll
+                prefs.suProxyRestore = if (prefs.proxyAll) "1" else "0"
+            }
+            // Pengaturan "Semua situs lewat proxy" milik pengguna tetap dihormati.
+            prefs.proxyAll = viaProxy || proxyAllBeforeSuperUser == true
+            withRoute(if (prefs.proxyAll) Route.PROXY else Route.DIRECT) {
+                selectTab(tab)
+                snack(message)
+                if (viaProxy) checkProxyEgress()
+            }
         }
-        prefs.proxyAll = true
-        withRoute(Route.PROXY) {
-            selectTab(tab)
-            snack("Profil ${profile.name} aktif; browser memakai proxy yang dikonfigurasi.")
-            checkProxyEgress()
+
+        when {
+            strict -> launchProfile(true, "Profil ${profile.name} aktif; wajib lewat proxy.")
+            !proxyConfigured -> launchProfile(false, "Profil ${profile.name} aktif tanpa proxy: IP asli Anda tidak disamarkan.")
+            else -> reachable(prefs.proxyUrl) { ok ->
+                if (ok) launchProfile(true, "Profil ${profile.name} aktif; browser memakai proxy.")
+                else launchProfile(false, "Proxy tidak terjangkau. Profil ${profile.name} berjalan langsung (IP asli tidak disamarkan).")
+            }
         }
     }
 
@@ -1983,6 +2001,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             item("Alamat proxy kustom") { editProxy { refresh(); if (cur.isSuperUser) checkProxyEgress() } }
+            toggle(
+                "Wajib lewat proxy",
+                prefs.suStrictProxy,
+                "Aktif: halaman tidak dimuat bila proxy mati (IP asli tidak bocor). Nonaktif: bila proxy tidak tersedia, Super User otomatis memakai koneksi langsung."
+            ) { prefs.suStrictProxy = it }
             item(
                 "Periksa IP keluar",
                 null,
@@ -2078,8 +2101,9 @@ class MainActivity : AppCompatActivity() {
             }
             item("Aturan situs", "${router.entries().size}") { dismiss(); showRules() }
             toggle("Semua situs lewat proxy", prefs.proxyAll, "Mode Samar IP. Bila proxy mati, halaman tidak dimuat.") { on ->
-                prefs.proxyAll = if (cur.isSuperUser) true else on
-                if (cur.isSuperUser && !on) snack("Mode profil aktif memerlukan proxy.")
+                val locked = cur.isSuperUser && prefs.suStrictProxy
+                prefs.proxyAll = if (locked) true else on
+                if (locked && !on) snack("Mode wajib proxy aktif. Matikan di menu Super User → Jaringan.")
                 if (!cur.isStart) { cur.retried = false; go(cur, cur.url) }
             }
 
