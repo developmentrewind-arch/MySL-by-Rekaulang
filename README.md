@@ -1,26 +1,42 @@
 # ModeSL by Reka
 
-Versi web React + TypeScript + Vite dari browser ModeSL by Reka (ditulis ulang dari proyek Android asli).
+Browser Android ringan berbasis WebView dengan tampilan gelap ala Safari. Paket: `com.reka.modesl` · minSdk 26 · targetSdk 35.
 
-## Fitur yang dipindahkan
-- **Tampilan gelap ala Safari**: bilah alamat pil di bawah, tombol `aA`, ikon kunci, tombol muat ulang/hentikan, bilah navigasi bawah, dan halaman awal **Favorit** dengan **Laporan privasi**.
-- **Manajemen tab & sesi**: grid tab per profil dengan penanda tab aktif, tambah/tutup tab, dan penyimpanan sesi di `localStorage`.
-- **Pemblokir iklan & pelacak**: daftar domain awal ModeSL, deteksi pola URL iklan, daftar pengecualian CAPTCHA umum, penyembunyian elemen iklan, dan pembaruan daftar melalui server.
-- **Aturan akses otomatis**: aturan per situs (`Otomatis`, `Proxy`, `Langsung`) dengan deteksi kode HTTP blokir (403/406/451) dan halaman blokir ISP.
-- **Ekstensi skrip pengguna**: 4 skrip bawaan, editor skrip kustom, serta pencarian dan pemasangan skrip dari Greasy Fork dengan peringatan kompatibilitas `GM_*`.
-- **Aksesibilitas & utilitas**: ukuran teks 50–300%, zoom paksa, kontras tinggi, jarak teks lega, tampilan pembaca (Reader Mode), bacakan halaman (Web Speech API), dan cari di halaman.
-- **Perpustakaan**: Markah, Riwayat, dan daftar Unduhan per profil.
-- **Mode Super User (dikunci PIN)**: hash PIN SHA-256 lokal, beberapa profil penyimpanan terpisah, pilihan User-Agent, preset proxy, pemeriksaan IP keluar (`ipapi.co`), catatan permintaan memori, dan pemeriksaan rilis GitHub terbaru.
+## Fitur
+- **Tab dan sesi**: banyak tab, bilah alamat di bawah, cari di halaman, markah, riwayat.
+- **Pemblokir iklan dan pelacak**: daftar domain bawaan, deteksi pola URL iklan, penyembunyian elemen iklan, serta pengecualian untuk sumber daya CAPTCHA umum.
+- **Pemutar mini video** dengan kontrol jeda, volume, dan ukuran.
+- **Unduhan**: daftar dan progres unduhan, termasuk unduhan yang mengikuti proxy aktif.
+- **Autofill sistem** Android untuk formulir login.
+- **Mode Super User (dikunci PIN)**: profil terisolasi (cookie, penyimpanan, riwayat, markah terpisah), proxy per profil, pemeriksaan IP keluar, pilihan User-Agent (bawaan, desktop Windows, iPhone).
+- **Pembaruan dari dalam aplikasi**: Pengaturan → Periksa pembaruan.
 
-## Menjalankan secara lokal
+## Batasan yang perlu diketahui
+- Aplikasi tidak melewati CAPTCHA dan tidak memalsukan lokasi IP. Lokasi keluar ditentukan proxy yang Anda pakai. User-Agent hanya mengubah header, bukan identitas perangkat yang sebenarnya.
+- Profil terisolasi memerlukan Android System WebView yang mendukung profil ganda.
+- Android selalu meminta konfirmasi sebelum memasang pembaruan. Aplikasi biasa tidak dapat memasang secara senyap.
+
+## Membangun dan merilis
+Build berjalan di GitHub Actions (`.github/workflows/build.yml`).
+
+| Pemicu | Hasil |
+|---|---|
+| Push ke `main` atau jalankan manual | Artefak `ModeSL-debug-apk` (dan `ModeSL-release-apk` bila secret lengkap) |
+| Push tag `vX.Y.Z` | Release GitHub dengan aset `ModeSL.apk` bertanda tangan |
+
+Untuk merilis versi baru:
+
 ```bash
-npm install
-npm run dev
+git tag v2.4.0
+git push origin v2.4.0
 ```
 
-Aplikasi berjalan di port `3000` (`http://0.0.0.0:3000`).
+Nama versi diambil dari tag, dan nomor versi internal (`versionCode`) dari nomor run Actions, sehingga selalu naik.
 
-## Keterbatasan di lingkungan web
-- Browser web tidak dapat membuat terowongan SOCKS5/ORBOT lokal langsung, mengelola installer APK Android, atau membaca/mengubah file APK bertanda tangan; penerbitan `.apk` Android tetap dilakukan lewat GitHub Actions di repositori Android asli dengan empat secret keystore (`MODE_SL_KEYSTORE_BASE64`, `MODE_SL_KEYSTORE_PASSWORD`, `MODE_SL_KEY_ALIAS`, `MODE_SL_KEY_PASSWORD`).
-- Pratinjau halaman web dimuat melalui endpoint server `/api/page` di dalam `iframe` terisolasi (tanpa `allow-same-origin`).
-- Fitur tidak melewati CAPTCHA secara otomatis maupun memalsukan lokasi IP/perangkat secara mutlak.
+### Secret yang diperlukan (Settings → Secrets and variables → Actions)
+`MODE_SL_KEYSTORE_BASE64`, `MODE_SL_KEYSTORE_PASSWORD`, `MODE_SL_KEY_ALIAS`, `MODE_SL_KEY_PASSWORD`.
+
+Semua rilis **harus** memakai keystore yang sama. Jika keystore berganti atau hilang, Android akan menolak pembaruan ("penguraian paket gagal") dan pengguna harus mencopot aplikasi lebih dulu. Simpan cadangan keystore di luar repo ini.
+
+## Cara kerja pembaruan dalam aplikasi
+Aplikasi membaca rilis terbaru dari GitHub, mengunduh `ModeSL.apk`, lalu memeriksa nama paket, nomor versi yang lebih baru, sertifikat penandatangan yang sama, dan checksum SHA-256 sebelum membuka installer Android.
