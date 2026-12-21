@@ -45,37 +45,58 @@ jobs:
             RELEASE_TAG="$GITHUB_REF_NAME"
           fi
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "has_signing=false" >> "$GITHUB_OUTPUT"
 
-          if [ -z "$MODE_SL_KEYSTORE_BASE64" ]; then
+          MISSING=""
+          [ -z "$MODE_SL_KEYSTORE_BASE64" ] && MISSING="$MISSING MODE_SL_KEYSTORE_BASE64"
+          [ -z "$MODE_SL_KEYSTORE_PASSWORD" ] && MISSING="$MISSING MODE_SL_KEYSTORE_PASSWORD"
+          [ -z "$MODE_SL_KEY_ALIAS" ] && MISSING="$MISSING MODE_SL_KEY_ALIAS"
+          [ -z "$MODE_SL_KEY_PASSWORD" ] && MISSING="$MISSING MODE_SL_KEY_PASSWORD"
+
+          if [ -n "$MISSING" ]; then
+            MSG="Missing signing secret(s):$MISSING"
             if [ -n "$RELEASE_TAG" ]; then
-              echo "Configure the four MODE_SL signing secrets before publishing a release."
+              echo "::error::$MSG"
               exit 1
             fi
-            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::$MSG - building unsigned debug APK only."
             exit 0
           fi
 
-          if [ -z "$MODE_SL_KEYSTORE_PASSWORD" ] || [ -z "$MODE_SL_KEY_ALIAS" ] || [ -z "$MODE_SL_KEY_PASSWORD" ]; then
-            echo "All four MODE_SL signing secrets are required."
-            exit 1
+          CLEAN_ALIAS="$(printf '%s' "$MODE_SL_KEY_ALIAS" | tr -d '\r\n')"
+          KEYSTORE_PATH="$RUNNER_TEMP/modesl-signing.jks"
+          if ! printf '%s' "$MODE_SL_KEYSTORE_BASE64" | tr -d '[:space:]' | tr '_-' '/+' | base64 --decode > "$KEYSTORE_PATH" 2>/dev/null || [ ! -s "$KEYSTORE_PATH" ]; then
+            rm -f "$KEYSTORE_PATH"
+            MSG="MODE_SL_KEYSTORE_BASE64 is not valid Base64 data for a keystore file."
+            if [ -n "$RELEASE_TAG" ]; then
+              echo "::error::$MSG"
+              exit 1
+            fi
+            echo "::warning::$MSG - building unsigned debug APK only."
+            exit 0
           fi
 
-          KEYSTORE_PATH="$RUNNER_TEMP/modesl-signing.jks"
-          printf '%s' "$MODE_SL_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
-          if [ ! -s "$KEYSTORE_PATH" ]; then
-            echo "Decoded keystore file is empty. Check MODE_SL_KEYSTORE_BASE64."
-            exit 1
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$MODE_SL_KEYSTORE_PASSWORD" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            rm -f "$KEYSTORE_PATH"
+            MSG="Keystore validation failed: check MODE_SL_KEYSTORE_BASE64, MODE_SL_KEYSTORE_PASSWORD, and MODE_SL_KEY_ALIAS."
+            if [ -n "$RELEASE_TAG" ]; then
+              echo "::error::$MSG"
+              exit 1
+            fi
+            echo "::warning::$MSG - building unsigned debug APK only."
+            exit 0
           fi
-          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$MODE_SL_KEYSTORE_PASSWORD" -alias "$MODE_SL_KEY_ALIAS" > /dev/null
+
           chmod 600 "$KEYSTORE_PATH"
           echo "MODE_SL_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "CLEAN_KEY_ALIAS=$CLEAN_ALIAS" >> "$GITHUB_ENV"
           echo "has_signing=true" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK
         run: gradle assembleDebug
         env:
           MODE_SL_KEYSTORE_PASSWORD: ${{ secrets.MODE_SL_KEYSTORE_PASSWORD }}
-          MODE_SL_KEY_ALIAS: ${{ secrets.MODE_SL_KEY_ALIAS }}
+          MODE_SL_KEY_ALIAS: ${{ env.CLEAN_KEY_ALIAS || secrets.MODE_SL_KEY_ALIAS }}
           MODE_SL_KEY_PASSWORD: ${{ secrets.MODE_SL_KEY_PASSWORD }}
 
       - uses: actions/upload-artifact@v4
@@ -90,7 +111,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk ModeSL.apk
         env:
           MODE_SL_KEYSTORE_PASSWORD: ${{ secrets.MODE_SL_KEYSTORE_PASSWORD }}
-          MODE_SL_KEY_ALIAS: ${{ secrets.MODE_SL_KEY_ALIAS }}
+          MODE_SL_KEY_ALIAS: ${{ env.CLEAN_KEY_ALIAS || secrets.MODE_SL_KEY_ALIAS }}
           MODE_SL_KEY_PASSWORD: ${{ secrets.MODE_SL_KEY_PASSWORD }}
 
       - name: Upload signed release APK artifact
