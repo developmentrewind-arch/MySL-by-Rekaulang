@@ -1,42 +1,30 @@
 # ModeSL by Reka
 
-Browser Android ringan berbasis WebView dengan tampilan gelap ala Safari. Paket: `com.reka.modesl` · minSdk 26 · targetSdk 35.
+Browser web ringan berbasis React + Express dengan tampilan gelap ala Safari.
 
 ## Fitur
-- **Tab dan sesi**: banyak tab, bilah alamat di bawah, cari di halaman, markah, riwayat.
-- **Pemblokir iklan dan pelacak**: daftar domain bawaan, deteksi pola URL iklan, penyembunyian elemen iklan, serta pengecualian untuk sumber daya CAPTCHA umum.
+- **Tab dan sesi**: banyak tab, pratinjau grid tab, bilah alamat di bawah, cari di halaman, markah, riwayat.
+- **Pemblokir iklan dan pelacak**: daftar domain bawaan (`public/blocklist.txt`), deteksi pola URL iklan, penyembunyian elemen iklan, pembaruan daftar blokir, serta pengecualian untuk sumber daya CAPTCHA umum.
 - **Pemutar mini video** dengan kontrol jeda, volume, dan ukuran.
-- **Unduhan**: daftar dan progres unduhan, termasuk unduhan yang mengikuti proxy aktif.
-- **Autofill sistem** Android untuk formulir login.
-- **Mode Super User (dikunci PIN)**: profil terisolasi (cookie, penyimpanan, riwayat, markah terpisah), proxy per profil, pemeriksaan IP keluar, pilihan User-Agent (bawaan, desktop Windows, iPhone).
-- **Pembaruan dari dalam aplikasi**: Pengaturan → Periksa pembaruan.
+- **Unduhan**: daftar dan progres unduhan melalui pengelola unduhan ModeSL.
+- **Tampilan pembaca & Bacakan halaman**: ekstraksi artikel untuk mode baca dan Text-to-Speech via Web Speech API.
+- **Ekstensi skrip pengguna**: 4 ekstensi bawaan, editor skrip kustom, serta pencarian & pemasangan skrip dari Greasy Fork.
+- **Akses otomatis & Mode Super User (dikunci PIN)**: aturan akses per situs (`Otomatis`, `Proxy`, `Langsung`), profil terisolasi (markah, riwayat, unduhan terpisah), pemeriksaan konektivitas proxy dan IP keluar, serta pilihan User-Agent.
 
-## Batasan yang perlu diketahui
-- Aplikasi tidak melewati CAPTCHA dan tidak memalsukan lokasi IP. Lokasi keluar ditentukan proxy yang Anda pakai. User-Agent hanya mengubah header, bukan identitas perangkat yang sebenarnya.
-- Profil terisolasi memerlukan Android System WebView yang mendukung profil ganda.
-- Android selalu meminta konfirmasi sebelum memasang pembaruan. Aplikasi biasa tidak dapat memasang secara senyap.
-
-## Membangun dan merilis
-Build berjalan di GitHub Actions (`.github/workflows/build.yml`).
-
-| Pemicu | Hasil |
-|---|---|
-| Push ke `main` atau jalankan manual | Artefak `ModeSL-debug-apk` (dan `ModeSL-release-apk` bila secret lengkap) |
-| Push tag `vX.Y.Z` | Release GitHub dengan aset `ModeSL.apk` bertanda tangan |
-
-Untuk merilis versi baru:
+## Pengembangan & Build
 
 ```bash
-git tag v2.4.0
-git push origin v2.4.0
+npm install
+npm run dev
 ```
 
-Nama versi diambil dari tag, dan nomor versi internal (`versionCode`) dari nomor run Actions, sehingga selalu naik.
+Untuk build produksi:
 
-### Secret yang diperlukan (Settings → Secrets and variables → Actions)
-`MODE_SL_KEYSTORE_BASE64`, `MODE_SL_KEYSTORE_PASSWORD`, `MODE_SL_KEY_ALIAS`, `MODE_SL_KEY_PASSWORD`.
+```bash
+npm run build
+npm start
+```
 
-Semua rilis **harus** memakai keystore yang sama. Jika keystore berganti atau hilang, Android akan menolak pembaruan ("penguraian paket gagal") dan pengguna harus mencopot aplikasi lebih dulu. Simpan cadangan keystore di luar repo ini.
-
-## Cara kerja pembaruan dalam aplikasi
-Aplikasi membaca rilis terbaru dari GitHub, mengunduh `ModeSL.apk`, lalu memeriksa nama paket, nomor versi yang lebih baru, sertifikat penandatangan yang sama, dan checksum SHA-256 sebelum membuka installer Android.
+## Batasan di Lingkungan Web
+- Penjelajahan situs berjalan melalui proxy server Express (`/api/browse`) dengan `iframe` terisolasi (`sandbox`) sehingga situs yang memblokir penyematan tetap dapat dibuka, namun beberapa situs yang mewajibkan autentikasi lintas-domain penuh atau skrip kompleks mungkin memiliki keterbatasan.
+- Penerusan SOCKS5 lokal (mis. Orbot/WARP/Clash) dan pemeriksaan IP keluar bergantung pada ketersediaan proxy di host server tempat aplikasi berjalan.
