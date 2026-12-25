@@ -106,7 +106,7 @@ export interface ExtHit {
   codeUrl: string;
 }
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.4.0';
 export const DEFAULT_PROXY = 'socks5://127.0.0.1:9050';
 export const DEFAULT_SUPER_USER_PROFILE = 'modesl-superuser';
 

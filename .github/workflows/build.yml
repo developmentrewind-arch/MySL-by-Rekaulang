@@ -113,15 +113,39 @@ jobs:
       - name: Apply ModeSL launcher icons
         run: |
           if [ -f "public/icons/icon-512.png" ]; then
-            for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick || true
+            fi
+            rm -rf android/app/src/main/res/drawable-anydpi-v24/ic_launcher*
+            rm -rf android/app/src/main/res/drawable/ic_launcher*
+            mkdir -p android/app/src/main/res/values android/app/src/main/res/mipmap-anydpi-v26
+            cat << 'EOF' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#141418</color>
+          </resources>
+          EOF
+            cat << 'EOF' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+            cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+            for pair in "mipmap-mdpi:48:108" "mipmap-hdpi:72:162" "mipmap-xhdpi:96:216" "mipmap-xxhdpi:144:324" "mipmap-xxxhdpi:192:432"; do
               DIR="${pair%%:*}"
-              SIZE="${pair##*:}"
+              REST="${pair#*:}"
+              ICON_SIZE="${REST%%:*}"
+              FG_SIZE="${REST##*:}"
               TARGET="android/app/src/main/res/${DIR}"
               if [ -d "$TARGET" ]; then
                 if command -v convert >/dev/null 2>&1; then
-                  convert public/icons/icon-512.png -resize "${SIZE}x${SIZE}" "${TARGET}/ic_launcher.png"
-                  convert public/icons/icon-512.png -resize "${SIZE}x${SIZE}" "${TARGET}/ic_launcher_round.png"
-                  convert public/icons/icon-512.png -resize "${SIZE}x${SIZE}" "${TARGET}/ic_launcher_foreground.png"
+                  convert public/icons/icon-512.png -resize "${ICON_SIZE}x${ICON_SIZE}" "${TARGET}/ic_launcher.png"
+                  convert public/icons/icon-512.png -resize "${ICON_SIZE}x${ICON_SIZE}" "${TARGET}/ic_launcher_round.png"
+                  INNER_SIZE=$((FG_SIZE * 72 / 100))
+                  convert public/icons/icon-512.png -resize "${INNER_SIZE}x${INNER_SIZE}" -background "#141418" -gravity center -extent "${FG_SIZE}x${FG_SIZE}" "${TARGET}/ic_launcher_foreground.png"
                 else
                   cp public/icons/icon-512.png "${TARGET}/ic_launcher.png"
                   cp public/icons/icon-512.png "${TARGET}/ic_launcher_round.png"
@@ -155,52 +179,96 @@ jobs:
         id: meta
         run: |
           VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
             TAG="v${VERSION}-build.${{ github.run_number }}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk_name=modesl-by-reka-${TAG}.apk" >> "$GITHUB_OUTPUT"
 
-      - name: Build Android APK
-        id: build
+      - name: Configure stable signing key
+        id: signing
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.MODE_SL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.MODE_SL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MODE_SL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.MODE_SL_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::warning::Signing secrets missing — falling back to debug APK."
+            exit 0
+          fi
+          CLEAN_ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
+          KEYSTORE_PATH="$RUNNER_TEMP/modesl-signing.jks"
+          if ! printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | tr '_-' '/+' | base64 --decode > "$KEYSTORE_PATH" 2>/dev/null || [ ! -s "$KEYSTORE_PATH" ]; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::warning::Invalid Base64 keystore — falling back to debug APK."
+            exit 0
+          fi
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::warning::Keystore validation failed — falling back to debug APK."
+            exit 0
+          fi
+          chmod 600 "$KEYSTORE_PATH"
+          echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYSTORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ALIAS=$CLEAN_ALIAS" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "has_signing=true" >> "$GITHUB_OUTPUT"
+
+      - name: Patch Gradle versionCode, versionName, and signing
+        env:
+          APP_VER_NAME: ${{ steps.meta.outputs.version }}
+          APP_VER_CODE: ${{ steps.meta.outputs.version_code }}
+          HAS_SIGNING: ${{ steps.signing.outputs.has_signing }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${process.env.APP_VER_CODE}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${process.env.APP_VER_NAME}"`);
+            if (process.env.HAS_SIGNING === "true") {
+              const signingBlock = `
+            signingConfigs {
+              release {
+                storeFile file(System.getenv("SIGNING_KEYSTORE_PATH"))
+                storePassword System.getenv("SIGNING_KEYSTORE_PASS")
+                keyAlias System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword System.getenv("SIGNING_KEY_PASS")
+                enableV1Signing = true
+                enableV2Signing = true
+              }
+            }
+          `;
+              gradle = gradle.replace(/buildTypes\s*\{/, `${signingBlock}\n    buildTypes {`);
+              gradle = gradle.replace(/release\s*\{/, `release {\n            signingConfig signingConfigs.release`);
+            }
+            fs.writeFileSync(gradlePath, gradle);
+          '
+
+      - name: Build & verify Android APK
+        id: build
         run: |
           chmod +x android/gradlew
           mkdir -p release-artifacts
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
-            cat << 'EOF' >> android/app/build.gradle
-          android {
-            signingConfigs {
-              release {
-                storeFile file("release.keystore")
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-              }
-            }
-            buildTypes {
-              release {
-                signingConfig signingConfigs.release
-              }
-            }
-          }
-          EOF
+          OUT_APK="release-artifacts/${{ steps.meta.outputs.apk_name }}"
+          if [ "${{ steps.signing.outputs.has_signing }}" = "true" ]; then
             (cd android && ./gradlew assembleRelease --no-daemon)
-            cp android/app/build/outputs/apk/release/app-release.apk "release-artifacts/${{ steps.meta.outputs.apk_name }}"
+            cp android/app/build/outputs/apk/release/app-release.apk "$OUT_APK"
             echo "signed=release" >> "$GITHUB_OUTPUT"
           else
             (cd android && ./gradlew assembleDebug --no-daemon)
-            cp android/app/build/outputs/apk/debug/app-debug.apk "release-artifacts/${{ steps.meta.outputs.apk_name }}"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
             echo "signed=debug" >> "$GITHUB_OUTPUT"
           fi
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$OUT_APK"
           ls -lh release-artifacts/
 
       - name: Upload APK artifact
@@ -216,11 +284,13 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           APK_PATH: release-artifacts/${{ steps.meta.outputs.apk_name }}
           SIGNED: ${{ steps.build.outputs.signed }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
           NOTES="Rilis otomatis Android APK untuk **ModeSL by Reka** (termasuk **MiFi Manager M6 Studio** & rekomendasi ekstensi cerdas).
 
-          - Build type: \`${SIGNED}\`
-          - Ikon peluncur baru dari logo Rewind Development terpasang otomatis.
+          - Build type: \`${SIGNED}\` (versionCode \`${VER_CODE}\`)
+          - Penandatanganan rilis memakai keystore resmi ModeSL agar kompatibel untuk pembaruan langsung.
+          - Ikon peluncur baru dari logo Rewind Development terpasang untuk seluruh kepadatan layar Android.
           - Akses HTTP langsung (cleartext) & CapacitorHttp aktif untuk koneksi ke router MiFi lokal."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber

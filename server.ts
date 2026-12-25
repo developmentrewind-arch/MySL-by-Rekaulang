@@ -8,7 +8,7 @@ import { createServer as createViteServer } from 'vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
 const HOST = '0.0.0.0';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.4.0';
 
 function isPrivateOrLocalHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
