@@ -116,6 +116,7 @@ jobs:
             if ! command -v convert >/dev/null 2>&1; then
               sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick || true
             fi
+            rm -rf android/app/src/main/res/drawable-v24/ic_launcher*
             rm -rf android/app/src/main/res/drawable-anydpi-v24/ic_launcher*
             rm -rf android/app/src/main/res/drawable/ic_launcher*
             mkdir -p android/app/src/main/res/values android/app/src/main/res/mipmap-anydpi-v26
@@ -242,15 +243,16 @@ jobs:
                 storePassword System.getenv("SIGNING_KEYSTORE_PASS")
                 keyAlias System.getenv("SIGNING_KEY_ALIAS")
                 keyPassword System.getenv("SIGNING_KEY_PASS")
-                enableV1Signing = true
-                enableV2Signing = true
               }
             }
           `;
-              gradle = gradle.replace(/buildTypes\s*\{/, `${signingBlock}\n    buildTypes {`);
-              gradle = gradle.replace(/release\s*\{/, `release {\n            signingConfig signingConfigs.release`);
+              gradle = gradle.replace(
+                /(buildTypes\s*\{\s*release\s*\{)/,
+                `${signingBlock}\n    $1\n            signingConfig signingConfigs.release`
+              );
             }
             fs.writeFileSync(gradlePath, gradle);
+            console.log(gradle);
           '
 
       - name: Build & verify Android APK
