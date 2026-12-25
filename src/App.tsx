@@ -13,6 +13,17 @@ import { TabsModal } from './components/TabsModal';
 import { WebViewport } from './components/WebViewport';
 import { MifiApp } from './mifi/MifiApp';
 import { adBlocker, COSMETIC_SCRIPT } from './lib/adblocker';
+import {
+  browsePageApi,
+  checkEgressApi,
+  checkForAppUpdateApi,
+  checkProxyReachableApi,
+  detectNetworkApi,
+  fetchExtensionCodeApi,
+  searchExtensionsApi,
+  triggerDownloadApi,
+  updateBlocklistApi,
+} from './lib/nativeApi';
 import { loadPrefs, savePrefs } from './lib/prefs';
 import { BLOCK_STATUS, Router, SOFT_BLOCK_STATUS } from './lib/router';
 import {
@@ -329,18 +340,7 @@ export function App() {
   }, []);
 
   const checkProxyReachable = useCallback(async (proxyUrl: string): Promise<boolean> => {
-    try {
-      const resp = await fetch('/api/proxy/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ proxyUrl }),
-      });
-      if (!resp.ok) return false;
-      const data = (await resp.json()) as { reachable?: boolean };
-      return Boolean(data.reachable);
-    } catch {
-      return false;
-    }
+    return checkProxyReachableApi(proxyUrl);
   }, []);
 
   const go = useCallback(
@@ -450,11 +450,8 @@ export function App() {
       const strictProxy = isSuperUser && livePrefs.suStrictProxy;
 
       try {
-        const resp = await fetch('/api/browse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
+        const data = await browsePageApi(
+          {
             url: rawUrl,
             userAgent: uaFor(desktop),
             sendDnt: livePrefs.sendDnt,
@@ -471,28 +468,14 @@ export function App() {
             rtcScript: targetRoute === 'PROXY' ? RTC_JS : '',
             earlyScripts,
             lateScripts,
-          }),
-        });
-
-        const data = (await resp.json()) as {
-          finalUrl?: string;
-          originalHost?: string;
-          finalHost?: string;
-          status?: number;
-          title?: string;
-          html?: string;
-          textSample?: string;
-          rawTextLength?: number;
-          usedRoute?: Route;
-          proxyFallback?: boolean;
-          code?: string;
-          error?: string;
-        };
+          },
+          controller.signal
+        );
 
         if (controller.signal.aborted) return;
 
-        if (!resp.ok || !data.html) {
-          const err = new Error(data.error || `HTTP ${resp.status}`) as Error & {
+        if (!data.html) {
+          const err = new Error(data.error || 'Halaman kosong') as Error & {
             code?: string;
           };
           err.code = data.code;
@@ -824,12 +807,7 @@ export function App() {
       currentStore.saveDownload(item);
       bumpStore();
       snack(`Mengunduh ${fileName}`);
-      const a = document.createElement('a');
-      a.href = `/api/download?url=${encodeURIComponent(url)}`;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      void triggerDownloadApi(url, fileName);
     },
     [route, currentStore, bumpStore, snack]
   );
@@ -1015,18 +993,8 @@ export function App() {
   const checkProxyEgress = useCallback(async () => {
     snack('Memeriksa IP keluar…');
     try {
-      const resp = await fetch('/api/egress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ proxyUrl: prefs.proxyUrl }),
-      });
-      const data = (await resp.json()) as {
-        ip?: string;
-        location?: string;
-        isJakarta?: boolean;
-        error?: string;
-      };
-      if (!resp.ok || !data.ip) {
+      const data = await checkEgressApi(prefs.proxyUrl);
+      if (!data.ip) {
         snack(data.error || 'Pemeriksaan IP gagal.');
         return;
       }
@@ -1046,16 +1014,7 @@ export function App() {
       setNetworkScanning(true);
       try {
         const livePrefs = prefsRef.current;
-        const resp = await fetch('/api/network/detect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            proxyUrl: livePrefs.proxyUrl,
-            customRouterHost: livePrefs.routerHost,
-          }),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = (await resp.json()) as NetworkDetectResult;
+        const data = await detectNetworkApi(livePrefs.proxyUrl, livePrefs.routerHost);
         setNetworkResult(data);
 
         const mifiRouter = data.routers.find((r) => r.isMiFiApi);
@@ -1311,12 +1270,8 @@ export function App() {
     async (query: string | null, site: string | null) => {
       snack('Mencari ekstensi…');
       try {
-        const qs = site
-          ? `site=${encodeURIComponent(site)}`
-          : `q=${encodeURIComponent(query || '')}`;
-        const resp = await fetch(`/api/extensions/search?${qs}`);
-        const data = (await resp.json()) as { hits?: ExtHit[]; error?: string };
-        if (!resp.ok || !data.hits) {
+        const data = await searchExtensionsApi(query, site);
+        if (!data.hits) {
           snack(data.error || 'Gagal mencari. Periksa koneksi atau proxy.');
           return;
         }
@@ -1335,11 +1290,8 @@ export function App() {
     async (hit: ExtHit) => {
       snack('Mengunduh ekstensi…');
       try {
-        const resp = await fetch(
-          `/api/extensions/fetch?url=${encodeURIComponent(hit.codeUrl)}`
-        );
-        const data = (await resp.json()) as { code?: string; error?: string };
-        if (!resp.ok || !data.code) {
+        const data = await fetchExtensionCodeApi(hit.codeUrl);
+        if (!data.code) {
           snack(data.error || 'Gagal mengunduh ekstensi');
           return;
         }
@@ -1425,14 +1377,8 @@ export function App() {
   const checkForAppUpdate = useCallback(async () => {
     snack('Memeriksa pembaruan ModeSL…');
     try {
-      const resp = await fetch('/api/updates/check');
-      const data = (await resp.json()) as {
-        currentVersion?: string;
-        latestTag?: string;
-        releaseUrl?: string;
-        error?: string;
-      };
-      if (!resp.ok || !data.latestTag) {
+      const data = await checkForAppUpdateApi();
+      if (!data.latestTag) {
         snack(data.error || 'Pemeriksaan pembaruan gagal.');
         return;
       }
@@ -1875,13 +1821,8 @@ export function App() {
         onUpdateBlocklist={async () => {
           snack('Mengunduh daftar blokir…');
           try {
-            const resp = await fetch('/api/blocklist/update', { method: 'POST' });
-            const data = (await resp.json()) as {
-              count?: number;
-              domains?: string[];
-              error?: string;
-            };
-            if (!resp.ok || !data.domains) {
+            const data = await updateBlocklistApi();
+            if (!data.domains) {
               snack(data.error || 'Gagal memperbarui daftar. Periksa koneksi.');
               return;
             }

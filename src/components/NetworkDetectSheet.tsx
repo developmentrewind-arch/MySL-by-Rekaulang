@@ -253,7 +253,7 @@ export const NetworkDetectSheet: React.FC<NetworkDetectSheetProps> = ({
         </>
       ) : null}
 
-      <SheetNote text="Rute yang disarankan otomatis didasarkan pada ketersediaan proxy saat pemindaian. Semua konfigurasi router MiFi dikirim melalui jalur lokal /api/router-proxy." />
+      <SheetNote text="Rute yang disarankan otomatis didasarkan pada ketersediaan proxy saat pemindaian. Di aplikasi Android, koneksi ke router MiFi dikirim langsung; di web melalui jalur lokal." />
     </Sheet>
   );
 };
