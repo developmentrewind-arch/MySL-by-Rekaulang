@@ -322,15 +322,25 @@ export function App() {
     (input: string): string | null => {
       const s = input.trim();
       if (!s) return null;
+      const isPrivateHost = (h: string) =>
+        h === 'localhost' ||
+        h.endsWith('.local') ||
+        /^127\./.test(h) ||
+        /^10\./.test(h) ||
+        /^192\.168\./.test(h) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(h);
+
       if (s.startsWith('https://')) return s;
       if (s.startsWith('http://')) {
-        return prefs.httpsOnly ? 'https://' + s.slice('http://'.length) : s;
+        const rawHost = s.slice('http://'.length).split('/')[0].split(':')[0].toLowerCase();
+        return prefs.httpsOnly && !isPrivateHost(rawHost) ? 'https://' + s.slice('http://'.length) : s;
       }
       if (s.includes(' ') || (!s.includes('.') && !s.startsWith('localhost'))) {
         const engine = ENGINES[Math.min(Math.max(0, prefs.searchEngine), ENGINES.length - 1)];
         return engine.template + encodeURIComponent(s);
       }
-      return `https://${s}`;
+      const rawHost = s.split('/')[0].split(':')[0].toLowerCase();
+      return isPrivateHost(rawHost) ? `http://${s}` : `https://${s}`;
     },
     [prefs.httpsOnly, prefs.searchEngine]
   );

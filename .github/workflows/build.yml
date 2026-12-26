@@ -158,6 +158,18 @@ jobs:
 
       - name: Enable cleartext HTTP & network permissions
         run: |
+          mkdir -p android/app/src/main/res/xml
+          cat << 'EOF' > android/app/src/main/res/xml/network_security_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="true">
+                  <trust-anchors>
+                      <certificates src="system" />
+                      <certificates src="user" />
+                  </trust-anchors>
+              </base-config>
+          </network-security-config>
+          EOF
           node -e '
             const fs = require("fs");
             const file = "android/app/src/main/AndroidManifest.xml";
@@ -165,7 +177,11 @@ jobs:
             if (!xml.includes("usesCleartextTraffic")) {
               xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\"");
             }
+            if (!xml.includes("networkSecurityConfig")) {
+              xml = xml.replace("<application", "<application android:networkSecurityConfig=\"@xml/network_security_config\"");
+            }
             for (const perm of [
+              "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.ACCESS_WIFI_STATE"
             ]) {

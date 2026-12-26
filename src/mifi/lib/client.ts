@@ -5,6 +5,8 @@
  * The router's web server handles one request at a time, so calls are strictly serialised.
  */
 
+import { nativeHttpRequest } from '../../lib/nativeApi';
+
 export const DEFAULT_HOST = '192.168.100.1';
 
 const AUTH_KEY = 'mifi_auth';
@@ -127,10 +129,9 @@ async function post(
   const payload = JSON.stringify({ ...body, sessionId });
 
   try {
-    let res: Response;
     if (!isCapacitorNative()) {
       // Route through ModeSL Express server proxy to avoid CORS and HTTPS mixed-content blocks
-      res = await fetch('/api/router-proxy', {
+      const res = await fetch('/api/router-proxy', {
         method: 'POST',
         headers: {
           Accept: 'application/json, text/plain, */*',
@@ -142,7 +143,7 @@ async function post(
         signal: controller.signal,
       });
       if (res.status === 404) {
-        res = await fetch(`http://${host}/himiapi/json`, {
+        const directRes = await fetch(`http://${host}/himiapi/json`, {
           method: 'POST',
           headers: {
             Accept: 'application/json, text/plain, */*',
@@ -152,12 +153,16 @@ async function post(
           body: payload,
           signal: controller.signal,
         });
-      }
-      if (res.status === 502) {
-        throw new Error('Router unreachable');
+        text = await directRes.text();
+      } else {
+        if (res.status === 502) {
+          throw new Error('Router unreachable');
+        }
+        text = await res.text();
       }
     } else {
-      res = await fetch(`http://${host}/himiapi/json`, {
+      const res = await nativeHttpRequest({
+        url: `http://${host}/himiapi/json`,
         method: 'POST',
         headers: {
           Accept: 'application/json, text/plain, */*',
@@ -165,10 +170,11 @@ async function post(
           Authorization: sessionId,
         },
         body: payload,
+        timeoutMs,
         signal: controller.signal,
       });
+      text = res.text;
     }
-    text = await res.text();
   } catch {
     recordTrace({
       timestamp: Date.now(),

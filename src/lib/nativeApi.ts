@@ -2,10 +2,121 @@ import { NetworkDetectResult, DetectedRouter } from '../components/NetworkDetect
 import { APP_VERSION, ExtHit, Route } from '../types';
 import { escapeHtml, patchHtmlDocument } from './htmlBridge';
 
+interface CapacitorHttpRequestOptions {
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  data?: unknown;
+  connectTimeout?: number;
+  readTimeout?: number;
+  responseType?: 'text' | 'json' | 'blob' | 'arraybuffer';
+}
+
+interface CapacitorHttpPluginResponse {
+  data: unknown;
+  status: number;
+  headers: Record<string, unknown>;
+  url?: string;
+}
+
+interface CapacitorHttpPlugin {
+  request: (options: CapacitorHttpRequestOptions) => Promise<CapacitorHttpPluginResponse>;
+}
+
+interface CapacitorGlobal {
+  isNativePlatform?: () => boolean;
+  Plugins?: {
+    CapacitorHttp?: CapacitorHttpPlugin;
+  };
+}
+
 export function isNativeCapacitor(): boolean {
   if (typeof window === 'undefined') return false;
-  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
   return Boolean(cap?.isNativePlatform?.());
+}
+
+function getCapacitorHttpPlugin(): CapacitorHttpPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
+  const req = cap?.Plugins?.CapacitorHttp?.request;
+  return typeof req === 'function' ? cap!.Plugins!.CapacitorHttp! : null;
+}
+
+function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k) continue;
+    const key = k.toLowerCase();
+    if (Array.isArray(v)) {
+      out[key] = v.map(String).join(', ');
+    } else if (v !== undefined && v !== null) {
+      out[key] = String(v);
+    }
+  }
+  return out;
+}
+
+function raceWithAbortAndTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<T> {
+  if (externalSignal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Waktu koneksi habis (timeout).'));
+    }, timeoutMs);
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
+export interface UnifiedHttpResponse {
+  status: number;
+  url: string;
+  headers: Record<string, string>;
+  text: string;
+  base64?: string;
 }
 
 async function fetchWithTimeout(
@@ -39,6 +150,133 @@ async function fetchWithTimeout(
   }
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+export async function nativeHttpRequest(options: {
+  url: string;
+  method?: 'GET' | 'POST';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  binary?: boolean;
+}): Promise<UnifiedHttpResponse> {
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const method = options.method ?? 'GET';
+  const capHttp = getCapacitorHttpPlugin();
+
+  if (capHttp) {
+    const execCap = async (hdrs?: Record<string, string>): Promise<UnifiedHttpResponse> => {
+      const reqPromise = capHttp.request({
+        url: options.url,
+        method,
+        headers: hdrs,
+        data: options.body,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: options.binary ? 'blob' : 'text',
+      });
+      const res = await raceWithAbortAndTimeout(reqPromise, timeoutMs + 1500, options.signal);
+      const status = typeof res.status === 'number' ? res.status : 0;
+      const headers = normalizeHeaders(res.headers);
+      const url = res.url && res.url.startsWith('http') ? res.url : options.url;
+
+      if (status === 0 && (res.data === undefined || res.data === null || res.data === '')) {
+        throw new Error('Tidak ada respons dari server tujuan.');
+      }
+
+      if (options.binary) {
+        let base64 = typeof res.data === 'string' ? res.data : '';
+        if (base64.startsWith('data:')) {
+          const comma = base64.indexOf(',');
+          base64 = comma >= 0 ? base64.slice(comma + 1) : base64;
+        }
+        return { status: status || 200, url, headers, text: '', base64 };
+      }
+
+      const text =
+        typeof res.data === 'string'
+          ? res.data
+          : res.data === undefined || res.data === null
+            ? ''
+            : JSON.stringify(res.data);
+
+      return { status: status || 200, url, headers, text };
+    };
+
+    try {
+      return await execCap(options.headers);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      // Retry once with minimal headers in case custom User-Agent/DNT was rejected
+      if (options.headers && Object.keys(options.headers).length > 1) {
+        const minimal: Record<string, string> = {};
+        if (options.headers['Content-Type']) minimal['Content-Type'] = options.headers['Content-Type'];
+        if (options.headers['Authorization']) minimal['Authorization'] = options.headers['Authorization'];
+        minimal['Accept'] = options.headers['Accept'] || '*/*';
+        return await execCap(minimal);
+      }
+      throw err;
+    }
+  }
+
+  // Standard WebView / browser fetch fallback (strip forbidden headers like User-Agent)
+  const safeHeaders: Record<string, string> = {};
+  if (options.headers) {
+    for (const [k, v] of Object.entries(options.headers)) {
+      const lower = k.toLowerCase();
+      if (lower === 'user-agent' || lower === 'accept-encoding') continue;
+      safeHeaders[k] = v;
+    }
+  }
+
+  const resp = await fetchWithTimeout(
+    options.url,
+    {
+      method,
+      headers: safeHeaders,
+      body: options.body,
+      redirect: 'follow',
+    },
+    timeoutMs,
+    options.signal
+  );
+
+  const headers: Record<string, string> = {};
+  resp.headers.forEach((v, k) => {
+    headers[k.toLowerCase()] = v;
+  });
+  const url = resp.url && resp.url.startsWith('http') ? resp.url : options.url;
+
+  if (options.binary) {
+    const buf = await resp.arrayBuffer();
+    return {
+      status: resp.status || 200,
+      url,
+      headers,
+      text: '',
+      base64: arrayBufferToBase64(buf),
+    };
+  }
+
+  const text = await resp.text();
+  return {
+    status: resp.status || 200,
+    url,
+    headers,
+    text,
+  };
+}
+
 async function readJsonSafe<T>(resp: Response): Promise<{ ok: true; data: T } | { ok: false; isHtml: boolean }> {
   const contentType = (resp.headers.get('content-type') || '').toLowerCase();
   const text = await resp.text();
@@ -56,17 +294,6 @@ async function readJsonSafe<T>(resp: Response): Promise<{ ok: true; data: T } | 
   } catch {
     return { ok: false, isHtml: false };
   }
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
 }
 
 export interface BrowseRequestPayload {
@@ -103,6 +330,8 @@ export interface BrowseResponsePayload {
   code?: string;
   error?: string;
 }
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico)(\?.*)?$/i;
 
 async function nativeDirectBrowse(
   payload: BrowseRequestPayload,
@@ -147,12 +376,15 @@ async function nativeDirectBrowse(
     headers['Pragma'] = 'no-cache';
   }
 
-  const upstream = await fetchWithTimeout(
-    parsed.toString(),
-    { method: 'GET', headers, redirect: 'follow' },
-    15000,
-    signal
-  );
+  const looksBinaryImage = IMAGE_EXT_RE.test(parsed.pathname);
+  let upstream = await nativeHttpRequest({
+    url: parsed.toString(),
+    method: 'GET',
+    headers,
+    timeoutMs: 18000,
+    signal,
+    binary: looksBinaryImage,
+  });
 
   const finalUrl = upstream.url || parsed.toString();
   let finalHost = originalHost;
@@ -161,12 +393,22 @@ async function nativeDirectBrowse(
   } catch {
     // keep originalHost
   }
-  const contentType = (upstream.headers.get('content-type') || 'text/html').toLowerCase();
+
+  const contentType = (upstream.headers['content-type'] || 'text/html').toLowerCase();
   const status = upstream.status || 200;
 
-  if (contentType.startsWith('image/')) {
-    const buf = await upstream.arrayBuffer();
-    const b64 = arrayBufferToBase64(buf);
+  if (contentType.startsWith('image/') && !contentType.includes('svg')) {
+    if (!upstream.base64) {
+      upstream = await nativeHttpRequest({
+        url: finalUrl,
+        method: 'GET',
+        headers,
+        timeoutMs: 18000,
+        signal,
+        binary: true,
+      });
+    }
+    const b64 = upstream.base64 || '';
     const imgHtml = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000;display:flex;align-items:center;justify-content:center;min-height:100vh}img{max-width:100%;max-height:100vh;object-fit:contain}</style></head><body><img src="data:${escapeHtml(contentType)};base64,${b64}" alt="" /></body></html>`;
     const fileName = finalUrl.split('/').pop()?.split('?')[0] || 'Gambar';
     return {
@@ -184,9 +426,9 @@ async function nativeDirectBrowse(
     };
   }
 
-  if (!contentType.includes('html') && !contentType.includes('xml')) {
-    const text = await upstream.text();
-    const plainHtml = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;background:#111;color:#e5e5ea;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}</style></head><body>${escapeHtml(text.slice(0, 100000))}</body></html>`;
+  const rawText = upstream.text;
+  if (!contentType.includes('html') && !contentType.includes('xml') && !/<html|<body|<!doctype/i.test(rawText.slice(0, 500))) {
+    const plainHtml = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;background:#111;color:#e5e5ea;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}</style></head><body>${escapeHtml(rawText.slice(0, 100000))}</body></html>`;
     return {
       finalUrl,
       originalHost,
@@ -195,16 +437,15 @@ async function nativeDirectBrowse(
       contentType,
       title: finalUrl,
       html: plainHtml,
-      textSample: text.slice(0, 1200),
-      rawTextLength: text.length,
+      textSample: rawText.slice(0, 1200),
+      rawTextLength: rawText.length,
       usedRoute,
       proxyFallback,
     };
   }
 
-  const rawHtml = await upstream.text();
   const patched = patchHtmlDocument({
-    rawHtml,
+    rawHtml: rawText,
     finalUrl,
     finalHost,
     textZoom: payload.textZoom,
@@ -261,7 +502,6 @@ export async function browsePageApi(
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
-      // Fall through to native/direct fetch only if backend returned static HTML (no Express)
       if (err instanceof Error && (err as { code?: string }).code) throw err;
     }
   }
@@ -284,13 +524,16 @@ export async function checkProxyReachableApi(proxyUrl: string): Promise<boolean>
     }
   }
 
-  // In Capacitor Android, probe HTTP proxy endpoint if configured; SOCKS5 ports cannot be opened via WebView fetch
   try {
     const u = new URL(proxyUrl);
     const port = Number(u.port);
     if (!u.hostname || !port || port < 1 || port > 65535) return false;
     if (u.protocol === 'http:' || u.protocol === 'https:') {
-      await fetchWithTimeout(`http://${u.hostname}:${port}/`, { method: 'GET' }, 1200);
+      await nativeHttpRequest({
+        url: `http://${u.hostname}:${port}/`,
+        method: 'GET',
+        timeoutMs: 1200,
+      });
       return true;
     }
     return false;
@@ -324,56 +567,94 @@ export async function checkEgressApi(proxyUrl: string): Promise<{
     }
   }
 
-  try {
-    const resp = await fetchWithTimeout(
-      'https://ipapi.co/json/',
-      { headers: { 'User-Agent': `ModeSL-Android/${APP_VERSION}` } },
-      8000
-    );
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const json = (await resp.json()) as {
-      ip?: string;
-      city?: string;
-      region?: string;
-      country_name?: string;
-    };
-    const location = [json.city, json.region, json.country_name]
-      .filter((v): v is string => Boolean(v && v.trim()))
-      .filter((v, idx, arr) => arr.indexOf(v) === idx)
-      .join(', ');
-    const isJakarta =
-      (json.city || '').toLowerCase().includes('jakarta') ||
-      (json.region || '').toLowerCase().includes('jakarta');
-    return {
-      ip: json.ip || '',
-      location: location || 'lokasi tidak diketahui',
-      isJakarta,
-    };
-  } catch (err) {
-    return {
-      error: `Pemeriksaan IP gagal: ${err instanceof Error ? err.message : 'koneksi tidak tersedia'}`,
-    };
+  const providers: Array<{
+    url: string;
+    parse: (json: Record<string, unknown>) => { ip?: string; city?: string; region?: string; country?: string };
+  }> = [
+    {
+      url: 'https://ipapi.co/json/',
+      parse: (j) => ({
+        ip: typeof j.ip === 'string' ? j.ip : '',
+        city: typeof j.city === 'string' ? j.city : '',
+        region: typeof j.region === 'string' ? j.region : '',
+        country: typeof j.country_name === 'string' ? j.country_name : '',
+      }),
+    },
+    {
+      url: 'https://ipwho.is/',
+      parse: (j) => ({
+        ip: typeof j.ip === 'string' ? j.ip : '',
+        city: typeof j.city === 'string' ? j.city : '',
+        region: typeof j.region === 'string' ? j.region : '',
+        country: typeof j.country === 'string' ? j.country : '',
+      }),
+    },
+    {
+      url: 'https://api.ipify.org?format=json',
+      parse: (j) => ({
+        ip: typeof j.ip === 'string' ? j.ip : '',
+      }),
+    },
+  ];
+
+  let lastError = 'koneksi tidak tersedia';
+  for (const p of providers) {
+    try {
+      const res = await nativeHttpRequest({
+        url: p.url,
+        method: 'GET',
+        headers: {
+          'User-Agent': `ModeSL-Android/${APP_VERSION}`,
+          Accept: 'application/json',
+        },
+        timeoutMs: 6500,
+      });
+      if (res.status < 200 || res.status >= 400) {
+        lastError = `HTTP ${res.status}`;
+        continue;
+      }
+      const json = JSON.parse(res.text) as Record<string, unknown>;
+      const info = p.parse(json);
+      if (!info.ip) continue;
+
+      const location = [info.city, info.region, info.country]
+        .filter((v): v is string => Boolean(v && v.trim()))
+        .filter((v, idx, arr) => arr.indexOf(v) === idx)
+        .join(', ');
+      const isJakarta =
+        (info.city || '').toLowerCase().includes('jakarta') ||
+        (info.region || '').toLowerCase().includes('jakarta');
+
+      return {
+        ip: info.ip,
+        location: location || 'lokasi tidak diketahui',
+        isJakarta,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'koneksi gagal';
+    }
   }
+
+  return {
+    error: `Pemeriksaan IP gagal: ${lastError}`,
+  };
 }
 
 async function probeRouterDirect(host: string): Promise<DetectedRouter | null> {
   const started = Date.now();
   try {
-    const resp = await fetchWithTimeout(
-      `http://${host}/himiapi/json`,
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json, text/plain, */*',
-          'Content-Type': 'application/json;charset=UTF-8',
-        },
-        body: JSON.stringify({ cmdid: 'getallstatus', sessionId: '' }),
+    const res = await nativeHttpRequest({
+      url: `http://${host}/himiapi/json`,
+      method: 'POST',
+      headers: {
+        Accept: 'application/json, text/plain, */*',
+        'Content-Type': 'application/json;charset=UTF-8',
       },
-      1400
-    );
-    const text = await resp.text();
+      body: JSON.stringify({ cmdid: 'getallstatus', sessionId: '' }),
+      timeoutMs: 1400,
+    });
     const isMiFiApi =
-      text.includes('"reply"') || text.includes('SessionOut') || text.includes('cmdid');
+      res.text.includes('"reply"') || res.text.includes('SessionOut') || res.text.includes('cmdid');
     return {
       host,
       reachable: true,
@@ -383,7 +664,11 @@ async function probeRouterDirect(host: string): Promise<DetectedRouter | null> {
     };
   } catch {
     try {
-      await fetchWithTimeout(`http://${host}/`, { method: 'GET' }, 1100);
+      await nativeHttpRequest({
+        url: `http://${host}/`,
+        method: 'GET',
+        timeoutMs: 1100,
+      });
       return {
         host,
         reachable: true,
@@ -478,13 +763,14 @@ export async function searchExtensionsApi(
       )}`;
 
   try {
-    const resp = await fetchWithTimeout(
-      targetUrl,
-      { headers: { 'User-Agent': `ModeSL-Android/${APP_VERSION}`, Accept: 'application/json' } },
-      15000
-    );
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const arr = (await resp.json()) as Array<{
+    const res = await nativeHttpRequest({
+      url: targetUrl,
+      method: 'GET',
+      headers: { 'User-Agent': `ModeSL-Android/${APP_VERSION}`, Accept: 'application/json' },
+      timeoutMs: 15000,
+    });
+    if (res.status < 200 || res.status >= 400) throw new Error(`HTTP ${res.status}`);
+    const arr = JSON.parse(res.text) as Array<{
       id?: number | string;
       name?: string;
       description?: string;
@@ -533,15 +819,15 @@ export async function fetchExtensionCodeApi(
   }
 
   try {
-    const resp = await fetchWithTimeout(
-      codeUrl,
-      { headers: { 'User-Agent': `ModeSL-Android/${APP_VERSION}` } },
-      15000
-    );
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const code = await resp.text();
-    if (code.length > 600_000) throw new Error('Terlalu besar');
-    return { code };
+    const res = await nativeHttpRequest({
+      url: codeUrl,
+      method: 'GET',
+      headers: { 'User-Agent': `ModeSL-Android/${APP_VERSION}` },
+      timeoutMs: 15000,
+    });
+    if (res.status < 200 || res.status >= 400) throw new Error(`HTTP ${res.status}`);
+    if (res.text.length > 600_000) throw new Error('Terlalu besar');
+    return { code: res.text };
   } catch {
     return { error: 'Gagal mengunduh ekstensi.' };
   }
@@ -565,15 +851,14 @@ export async function updateBlocklistApi(): Promise<{
   }
 
   try {
-    const resp = await fetchWithTimeout(
-      'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
-      {},
-      25000
-    );
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const text = await resp.text();
+    const res = await nativeHttpRequest({
+      url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
+      method: 'GET',
+      timeoutMs: 25000,
+    });
+    if (res.status < 200 || res.status >= 400) throw new Error(`HTTP ${res.status}`);
     const domains = new Set<string>();
-    for (const raw of text.split(/\r?\n/)) {
+    for (const raw of res.text.split(/\r?\n/)) {
       const line = raw.split('#')[0].trim();
       if (!line) continue;
       const parts = line.split(/\s+/);
@@ -609,20 +894,19 @@ export async function checkForAppUpdateApi(): Promise<{
   }
 
   try {
-    const resp = await fetchWithTimeout(
-      'https://api.github.com/repos/developmentrewind-arch/MySL-by-Rekaulang/releases/latest',
-      {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `ModeSL-Android/${APP_VERSION}`,
-        },
+    const res = await nativeHttpRequest({
+      url: 'https://api.github.com/repos/developmentrewind-arch/MySL-by-Rekaulang/releases/latest',
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `ModeSL-Android/${APP_VERSION}`,
       },
-      15000
-    );
-    if (!resp.ok) {
-      return { error: `GitHub tidak dapat memberikan informasi rilis (HTTP ${resp.status}).` };
+      timeoutMs: 15000,
+    });
+    if (res.status < 200 || res.status >= 400) {
+      return { error: `GitHub tidak dapat memberikan informasi rilis (HTTP ${res.status}).` };
     }
-    const release = (await resp.json()) as { tag_name?: string; html_url?: string };
+    const release = JSON.parse(res.text) as { tag_name?: string; html_url?: string };
     return {
       currentVersion: APP_VERSION,
       latestTag: String(release.tag_name || '').trim(),
@@ -645,17 +929,23 @@ export async function triggerDownloadApi(url: string, fileName: string): Promise
   }
 
   try {
-    const resp = await fetchWithTimeout(url, {}, 30000);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const blob = await resp.blob();
-    const objectUrl = URL.createObjectURL(blob);
+    const res = await nativeHttpRequest({
+      url,
+      method: 'GET',
+      timeoutMs: 30000,
+      binary: true,
+    });
+    if (res.status < 200 || res.status >= 400 || !res.base64) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers['content-type'] || 'application/octet-stream';
+    const dataUrl = `data:${contentType};base64,${res.base64}`;
     const a = document.createElement('a');
-    a.href = objectUrl;
+    a.href = dataUrl;
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
   } catch {
     const a = document.createElement('a');
     a.href = url;
