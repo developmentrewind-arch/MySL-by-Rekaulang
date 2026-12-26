@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { NetworkDetectResult, DetectedRouter } from '../components/NetworkDetectSheet';
 import { APP_VERSION, ExtHit, Route } from '../types';
 import { escapeHtml, patchHtmlDocument } from './htmlBridge';
@@ -32,15 +33,24 @@ interface CapacitorGlobal {
 
 export function isNativeCapacitor(): boolean {
   if (typeof window === 'undefined') return false;
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {
+    // lanjut ke pemeriksaan global di bawah
+  }
   const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
   return Boolean(cap?.isNativePlatform?.());
 }
 
+/**
+ * Memakai plugin CapacitorHttp resmi (diimpor dari @capacitor/core). Sebelumnya kode mencari
+ * window.Capacitor.Plugins.CapacitorHttp, yang tidak pernah terisi karena bundel tidak
+ * mengimpor @capacitor/core. Akibatnya semua permintaan jatuh ke fetch() yang ditambal
+ * Capacitor, yang untuk GET memakai URL perantara _capacitor_http_interceptor_.
+ */
 function getCapacitorHttpPlugin(): CapacitorHttpPlugin | null {
-  if (typeof window === 'undefined') return null;
-  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
-  const req = cap?.Plugins?.CapacitorHttp?.request;
-  return typeof req === 'function' ? cap!.Plugins!.CapacitorHttp! : null;
+  if (!isNativeCapacitor()) return null;
+  return CapacitorHttp as unknown as CapacitorHttpPlugin;
 }
 
 function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
@@ -109,6 +119,20 @@ function raceWithAbortAndTimeout<T>(
       }
     );
   });
+}
+
+/** Bila Capacitor mengarahkan fetch lewat URL perantara lokal, kembalikan URL tujuan aslinya. */
+function unwrapInterceptorUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.pathname.includes('_capacitor_http_interceptor_')) {
+      const target = u.searchParams.get('u');
+      if (target) return target;
+    }
+  } catch {
+    // abaikan
+  }
+  return url;
 }
 
 export interface UnifiedHttpResponse {
@@ -255,7 +279,7 @@ export async function nativeHttpRequest(options: {
   resp.headers.forEach((v, k) => {
     headers[k.toLowerCase()] = v;
   });
-  const url = resp.url && resp.url.startsWith('http') ? resp.url : options.url;
+  const url = unwrapInterceptorUrl(resp.url && resp.url.startsWith('http') ? resp.url : options.url);
 
   if (options.binary) {
     const buf = await resp.arrayBuffer();
@@ -528,15 +552,22 @@ export async function checkProxyReachableApi(proxyUrl: string): Promise<boolean>
     const u = new URL(proxyUrl);
     const port = Number(u.port);
     if (!u.hostname || !port || port < 1 || port > 65535) return false;
-    if (u.protocol === 'http:' || u.protocol === 'https:') {
+    // WebView tidak punya soket mentah. Kita kirim satu permintaan HTTP ke host:port proxy.
+    // Proxy HTTP menjawab; proxy SOCKS menutup koneksi (tanda ada yang mendengarkan).
+    // Hanya galat sambung (ditolak/habis waktu/tidak terjangkau) yang dianggap tidak aktif.
+    try {
       await nativeHttpRequest({
         url: `http://${u.hostname}:${port}/`,
         method: 'GET',
-        timeoutMs: 1200,
+        timeoutMs: 1500,
       });
       return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return !/failed to connect|connection refused|econnrefused|timed? ?out|timeout|waktu koneksi habis|unreachable|no route|unknownhost|unable to resolve|network is|tidak ada respons/i.test(
+        msg
+      );
     }
-    return false;
   } catch {
     return false;
   }
