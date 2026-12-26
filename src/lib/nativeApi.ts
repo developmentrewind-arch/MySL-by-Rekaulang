@@ -1,4 +1,4 @@
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { NetworkDetectResult, DetectedRouter } from '../components/NetworkDetectSheet';
 import { APP_VERSION, ExtHit, Route } from '../types';
 import { escapeHtml, patchHtmlDocument } from './htmlBridge';
@@ -51,6 +51,28 @@ export function isNativeCapacitor(): boolean {
 function getCapacitorHttpPlugin(): CapacitorHttpPlugin | null {
   if (!isNativeCapacitor()) return null;
   return CapacitorHttp as unknown as CapacitorHttpPlugin;
+}
+
+interface ProxyHttpPlugin {
+  request: (
+    options: CapacitorHttpRequestOptions & { proxyUrl: string }
+  ) => Promise<CapacitorHttpPluginResponse>;
+  probe: (options: { proxyUrl: string; timeoutMs: number }) => Promise<{ reachable: boolean }>;
+  setProxy: (options: { proxyUrl: string }) => Promise<void>;
+  clearProxy: () => Promise<void>;
+}
+
+// Plugin native lokal (native/android/ProxyHttpPlugin.java). Didaftarkan lewat registerPlugin
+// resmi; window.Capacitor.Plugins tidak terisi bila bundel tidak mengimpor @capacitor/core.
+const ProxyHttp = registerPlugin<ProxyHttpPlugin>('ProxyHttp');
+
+function getProxyHttpPlugin(): ProxyHttpPlugin | null {
+  if (!isNativeCapacitor()) return null;
+  try {
+    return Capacitor.isPluginAvailable('ProxyHttp') ? ProxyHttp : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
@@ -193,9 +215,58 @@ export async function nativeHttpRequest(options: {
   timeoutMs?: number;
   signal?: AbortSignal;
   binary?: boolean;
+  proxyUrl?: string;
 }): Promise<UnifiedHttpResponse> {
   const timeoutMs = options.timeoutMs ?? 15000;
   const method = options.method ?? 'GET';
+  const proxyHttp = options.proxyUrl ? getProxyHttpPlugin() : null;
+
+  if (options.proxyUrl && !isNativeCapacitor()) {
+    throw new Error('Permintaan proxy harus dijalankan melalui aplikasi native.');
+  }
+
+  if (options.proxyUrl && isNativeCapacitor()) {
+    if (!proxyHttp) {
+      throw new Error('Dukungan proxy native tidak tersedia. Perbarui aplikasi untuk memakai proxy.');
+    }
+
+    const res = await raceWithAbortAndTimeout(
+      proxyHttp.request({
+        url: options.url,
+        method,
+        headers: options.headers,
+        data: options.body,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: options.binary ? 'blob' : 'text',
+        proxyUrl: options.proxyUrl,
+      }),
+      timeoutMs + 1500,
+      options.signal
+    );
+    const status = typeof res.status === 'number' ? res.status : 0;
+    if (status === 0 && (res.data === undefined || res.data === null || res.data === '')) {
+      throw new Error('Tidak ada respons dari server tujuan melalui proxy.');
+    }
+    const headers = normalizeHeaders(res.headers);
+    const url = res.url && res.url.startsWith('http') ? res.url : options.url;
+    if (options.binary) {
+      let base64 = typeof res.data === 'string' ? res.data : '';
+      if (base64.startsWith('data:')) {
+        const comma = base64.indexOf(',');
+        base64 = comma >= 0 ? base64.slice(comma + 1) : base64;
+      }
+      return { status: status || 200, url, headers, text: '', base64 };
+    }
+    const text =
+      typeof res.data === 'string'
+        ? res.data
+        : res.data === undefined || res.data === null
+          ? ''
+          : JSON.stringify(res.data);
+    return { status: status || 200, url, headers, text };
+  }
+
   const capHttp = getCapacitorHttpPlugin();
 
   if (capHttp) {
@@ -357,6 +428,23 @@ export interface BrowseResponsePayload {
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico)(\?.*)?$/i;
 
+async function requestForRoute(
+  options: Parameters<typeof nativeHttpRequest>[0]
+): Promise<UnifiedHttpResponse> {
+  try {
+    return await nativeHttpRequest(options);
+  } catch (error) {
+    if (options.proxyUrl && isNativeCapacitor()) {
+      try {
+        await getProxyHttpPlugin()?.clearProxy();
+      } catch {
+        // abaikan galat saat membersihkan proxy
+      }
+    }
+    throw error;
+  }
+}
+
 async function nativeDirectBrowse(
   payload: BrowseRequestPayload,
   signal?: AbortSignal
@@ -387,6 +475,23 @@ async function nativeDirectBrowse(
     }
   }
 
+  if (isNativeCapacitor()) {
+    const proxyHttp = getProxyHttpPlugin();
+    if (usedRoute === 'PROXY') {
+      if (!proxyHttp) {
+        throw new Error('Dukungan proxy native tidak tersedia. Perbarui aplikasi untuk memakai proxy.');
+      }
+      try {
+        await proxyHttp.setProxy({ proxyUrl: payload.proxyUrl });
+      } catch (error) {
+        await proxyHttp.clearProxy().catch(() => undefined);
+        throw error;
+      }
+    } else if (proxyHttp) {
+      await proxyHttp.clearProxy().catch(() => undefined);
+    }
+  }
+
   const headers: Record<string, string> = {
     'User-Agent': payload.userAgent,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8',
@@ -401,13 +506,14 @@ async function nativeDirectBrowse(
   }
 
   const looksBinaryImage = IMAGE_EXT_RE.test(parsed.pathname);
-  let upstream = await nativeHttpRequest({
+  let upstream = await requestForRoute({
     url: parsed.toString(),
     method: 'GET',
     headers,
     timeoutMs: 18000,
     signal,
     binary: looksBinaryImage,
+    proxyUrl: usedRoute === 'PROXY' ? payload.proxyUrl : undefined,
   });
 
   const finalUrl = upstream.url || parsed.toString();
@@ -423,13 +529,14 @@ async function nativeDirectBrowse(
 
   if (contentType.startsWith('image/') && !contentType.includes('svg')) {
     if (!upstream.base64) {
-      upstream = await nativeHttpRequest({
+      upstream = await requestForRoute({
         url: finalUrl,
         method: 'GET',
         headers,
         timeoutMs: 18000,
         signal,
         binary: true,
+        proxyUrl: usedRoute === 'PROXY' ? payload.proxyUrl : undefined,
       });
     }
     const b64 = upstream.base64 || '';
@@ -552,7 +659,16 @@ export async function checkProxyReachableApi(proxyUrl: string): Promise<boolean>
     const u = new URL(proxyUrl);
     const port = Number(u.port);
     if (!u.hostname || !port || port < 1 || port > 65535) return false;
-    // WebView tidak punya soket mentah. Kita kirim satu permintaan HTTP ke host:port proxy.
+    const plugin = isNativeCapacitor() ? getProxyHttpPlugin() : null;
+    if (plugin) {
+      try {
+        const result = await plugin.probe({ proxyUrl, timeoutMs: 1500 });
+        return Boolean(result.reachable);
+      } catch {
+        // plugin gagal dipanggil: lanjut ke pemeriksaan cadangan di bawah
+      }
+    }
+    // Cadangan: WebView tidak punya soket mentah. Kita kirim satu permintaan HTTP ke host:port proxy.
     // Proxy HTTP menjawab; proxy SOCKS menutup koneksi (tanda ada yang mendengarkan).
     // Hanya galat sambung (ditolak/habis waktu/tidak terjangkau) yang dianggap tidak aktif.
     try {
@@ -639,6 +755,7 @@ export async function checkEgressApi(proxyUrl: string): Promise<{
           Accept: 'application/json',
         },
         timeoutMs: 6500,
+        proxyUrl,
       });
       if (res.status < 200 || res.status >= 400) {
         lastError = `HTTP ${res.status}`;

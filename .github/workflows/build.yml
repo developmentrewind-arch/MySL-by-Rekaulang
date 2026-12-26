@@ -43,6 +43,9 @@ jobs:
       - name: Typecheck
         run: npm run lint
 
+      - name: Unit tests (jaringan native & proxy)
+        run: npm test
+
       - name: Build web bundle
         run: |
           npm run build
@@ -108,6 +111,7 @@ jobs:
           npm install --no-save --no-package-lock @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           rm -rf android
           npx cap add android
+          node scripts/install-android-proxy.mjs
           npx cap sync android
 
       - name: Apply ModeSL launcher icons
@@ -309,7 +313,7 @@ jobs:
           - Build type: \`${SIGNED}\` (versionCode \`${VER_CODE}\`)
           - Penandatanganan rilis memakai keystore resmi ModeSL agar kompatibel untuk pembaruan langsung.
           - Ikon peluncur baru dari logo Rewind Development terpasang untuk seluruh kepadatan layar Android.
-          - Akses HTTP langsung (cleartext) & CapacitorHttp aktif untuk koneksi ke router MiFi lokal."
+          - Akses HTTP langsung (cleartext), CapacitorHttp untuk router MiFi lokal, dan bridge proxy SOCKS/HTTP native aktif."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber
           else
