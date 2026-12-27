@@ -27,7 +27,6 @@ interface PageMenuSheetProps {
   onCopyLink: () => void;
   onExitSuperUser: () => void;
   onOpenExtensions: () => void;
-  onOpenMifiStudio: () => void;
   onOpenSettings: () => void;
 }
 
@@ -97,7 +96,6 @@ export const PageMenuSheet: React.FC<PageMenuSheetProps> = ({
   onCopyLink,
   onExitSuperUser,
   onOpenExtensions,
-  onOpenMifiStudio,
   onOpenSettings,
 }) => {
   const cleanHost = host ? host.replace(/^www\./, '') : null;
@@ -187,14 +185,6 @@ export const PageMenuSheet: React.FC<PageMenuSheetProps> = ({
           }}
         />
       ) : null}
-      <SheetItem
-        title="MiFi Manager (M6 Studio)"
-        sub="Kelola router MiFi, sinyal, perangkat & APN"
-        onClick={() => {
-          onClose();
-          onOpenMifiStudio();
-        }}
-      />
       <SheetItem
         title="Ekstensi"
         onClick={() => {

@@ -308,12 +308,12 @@ jobs:
           SIGNED: ${{ steps.build.outputs.signed }}
           VER_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
-          NOTES="Rilis otomatis Android APK untuk **ModeSL by Reka** (termasuk **MiFi Manager M6 Studio** & rekomendasi ekstensi cerdas).
+          NOTES="Rilis otomatis Android APK untuk **ModeSL by Reka** (termasuk rekomendasi ekstensi cerdas).
 
           - Build type: \`${SIGNED}\` (versionCode \`${VER_CODE}\`)
           - Penandatanganan rilis memakai keystore resmi ModeSL agar kompatibel untuk pembaruan langsung.
           - Ikon peluncur baru dari logo Rewind Development terpasang untuk seluruh kepadatan layar Android.
-          - Akses HTTP langsung (cleartext), CapacitorHttp untuk router MiFi lokal, dan bridge proxy SOCKS/HTTP native aktif."
+          - Akses HTTP langsung (cleartext), CapacitorHttp untuk permintaan jaringan native, dan bridge proxy SOCKS/HTTP native aktif."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber
           else

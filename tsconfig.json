@@ -14,10 +14,7 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "paths": {
-      "@mifi/*": ["./src/mifi/*"]
-    }
+    "noFallthroughCasesInSwitch": true
   },
   "include": ["src", "server.ts"]
 }

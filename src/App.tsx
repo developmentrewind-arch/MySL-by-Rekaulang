@@ -11,7 +11,6 @@ import { StartPage } from './components/StartPage';
 import { RequestLogSheet, SuperUserSheet } from './components/SuperUserSheet';
 import { TabsModal } from './components/TabsModal';
 import { WebViewport } from './components/WebViewport';
-import { MifiApp } from './mifi/MifiApp';
 import { adBlocker, COSMETIC_SCRIPT } from './lib/adblocker';
 import {
   browsePageApi,
@@ -184,9 +183,6 @@ export function App() {
   const [networkDetectOpen, setNetworkDetectOpen] = useState(false);
   const [networkScanning, setNetworkScanning] = useState(false);
   const [networkResult, setNetworkResult] = useState<NetworkDetectResult | null>(null);
-  const [mifiOpen, setMifiOpen] = useState(false);
-  const [mifiHost, setMifiHost] = useState<string | undefined>(undefined);
-  const [mifiRoute, setMifiRoute] = useState<string | undefined>(undefined);
   const [modal, setModal] = useState<ModalState>(null);
 
   const [snackMsg, setSnackMsg] = useState<string | null>(null);
@@ -1024,14 +1020,8 @@ export function App() {
       setNetworkScanning(true);
       try {
         const livePrefs = prefsRef.current;
-        const data = await detectNetworkApi(livePrefs.proxyUrl, livePrefs.routerHost);
+        const data = await detectNetworkApi(livePrefs.proxyUrl);
         setNetworkResult(data);
-
-        const mifiRouter = data.routers.find((r) => r.isMiFiApi);
-        const topRouter = mifiRouter ?? data.routers[0];
-        if (topRouter && topRouter.host !== livePrefs.routerHost && mifiRouter) {
-          updatePref('routerHost', mifiRouter.host);
-        }
 
         const active = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
         if (active?.profileId && !livePrefs.suStrictProxy) {
@@ -1039,11 +1029,7 @@ export function App() {
         }
 
         if (!options?.silent) {
-          if (mifiRouter) {
-            snack(`Router MiFi M6 terdeteksi di ${mifiRouter.host}`);
-          } else if (topRouter) {
-            snack(`Gateway aktif terdeteksi di ${topRouter.host}`);
-          } else if (data.proxy.reachable) {
+          if (data.proxy.reachable) {
             snack('Proxy aktif dan siap digunakan');
           } else if (data.internet.online) {
             snack('Internet online (koneksi langsung)');
@@ -1057,46 +1043,14 @@ export function App() {
         setNetworkScanning(false);
       }
     },
-    [updatePref, setSuProxy, snack]
+    [setSuProxy, snack]
   );
 
-  const openMifiStudio = useCallback((host?: string, targetRoute?: string) => {
-    setMifiHost(host || prefsRef.current.routerHost);
-    setMifiRoute(targetRoute);
-    setMifiOpen(true);
-  }, []);
-
-  const editRouterHost = useCallback(() => {
-    setModal({
-      kind: 'prompt',
-      title: 'Alamat router / server',
-      hint: '192.168.100.1',
-      initial: prefsRef.current.routerHost,
-      message: 'Masukkan IP atau hostname router MiFi / gateway (contoh: 192.168.100.1 atau 192.168.8.1).',
-      onOk: (raw) => {
-        const cleaned = raw
-          .trim()
-          .replace(/^https?:\/\//i, '')
-          .replace(/[/#?].*$/, '');
-        if (!cleaned || !/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(cleaned)) {
-          snack('Format alamat router tidak valid');
-          return;
-        }
-        updatePref('routerHost', cleaned);
-        snack(`Alamat router disimpan: ${cleaned}`);
-      },
-    });
-  }, [updatePref, snack]);
-
   const networkSummary = useMemo(() => {
-    if (networkScanning) return 'Sedang memindai jaringan dan router…';
+    if (networkScanning) return 'Sedang memindai jaringan…';
     if (!networkResult) return undefined;
     const netLabel = networkResult.internet.online ? 'Internet online' : 'Offline';
     const proxyLabel = networkResult.proxy.reachable ? 'Proxy aktif' : 'Proxy mati';
-    const router = networkResult.routers[0];
-    if (router) {
-      return `${netLabel} · ${proxyLabel} · Router ${router.host}`;
-    }
     return `${netLabel} · ${proxyLabel}`;
   }, [networkScanning, networkResult]);
 
@@ -1447,7 +1401,6 @@ export function App() {
             favorites={favorites}
             blockedCount={blockedCount}
             learnedCount={routerRef.current.learnedCount()}
-            routerHost={prefs.routerHost}
             onNavigate={navigate}
             onFavoriteOptions={(b) =>
               setModal({
@@ -1472,7 +1425,6 @@ export function App() {
               })
             }
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenMifiStudio={() => openMifiStudio()}
           />
         ) : (
           <WebViewport
@@ -1638,7 +1590,6 @@ export function App() {
           }}
           onExitSuperUser={exitSuperUser}
           onOpenExtensions={() => setExtensionsOpen(true)}
-          onOpenMifiStudio={() => openMifiStudio()}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       ) : null}
@@ -1859,7 +1810,6 @@ export function App() {
         onChangeTextZoom={(next) => updatePref('textZoom', next)}
         onToggleSpeak={toggleSpeak}
         onOpenExtensions={() => setExtensionsOpen(true)}
-        onOpenMifiStudio={() => openMifiStudio()}
         onOpenSuperUser={openDev}
         onCheckUpdate={checkForAppUpdate}
       />
@@ -1979,8 +1929,6 @@ export function App() {
         onCheckEgress={checkProxyEgress}
         networkSummary={networkSummary}
         onDetectNetwork={() => void runNetworkDetect({ openSheet: true })}
-        onOpenMifiStudio={() => openMifiStudio()}
-        onEditRouterHost={editRouterHost}
         onToggleNoCache={(v) => updatePref('noCache', v)}
         onToggleDebugWeb={(v) => updatePref('debugWeb', v)}
         onOpenRequestLog={() => setRequestLogOpen(true)}
@@ -1992,28 +1940,11 @@ export function App() {
         open={networkDetectOpen}
         scanning={networkScanning}
         result={networkResult}
-        activeRouterHost={prefs.routerHost}
         onClose={() => setNetworkDetectOpen(false)}
         onRescan={() => void runNetworkDetect({ openSheet: true })}
-        onSelectRouter={(host, openConfig) => {
-          updatePref('routerHost', host);
-          if (openConfig) {
-            openMifiStudio(host);
-          } else {
-            snack(`Router default diatur ke ${host}`);
-          }
-        }}
-        onEditRouterHost={editRouterHost}
         onEditProxy={() => editProxy()}
-        onOpenMifiStudio={(host, targetRoute) => openMifiStudio(host, targetRoute)}
       />
 
-      <MifiApp
-        open={mifiOpen}
-        onClose={() => setMifiOpen(false)}
-        initialHost={mifiHost}
-        initialRoute={mifiRoute}
-      />
 
       <RequestLogSheet
         open={requestLogOpen}

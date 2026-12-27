@@ -26,7 +26,6 @@ export const DEFAULT_PREFS: PrefsData = {
   noCache: false,
   systemAutofill: true,
   miniPlayer: false,
-  routerHost: '192.168.100.1',
 };
 
 export function loadPrefs(): PrefsData {

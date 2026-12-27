@@ -15,8 +15,6 @@ interface SuperUserSheetProps {
   onCheckEgress: () => void;
   networkSummary?: string;
   onDetectNetwork: () => void;
-  onOpenMifiStudio: () => void;
-  onEditRouterHost: () => void;
   onToggleNoCache: (v: boolean) => void;
   onToggleDebugWeb: (v: boolean) => void;
   onOpenRequestLog: () => void;
@@ -37,8 +35,6 @@ export const SuperUserSheet: React.FC<SuperUserSheetProps> = ({
   onCheckEgress,
   networkSummary,
   onDetectNetwork,
-  onOpenMifiStudio,
-  onEditRouterHost,
   onToggleNoCache,
   onToggleDebugWeb,
   onOpenRequestLog,
@@ -93,28 +89,14 @@ export const SuperUserSheet: React.FC<SuperUserSheetProps> = ({
         onChange={onToggleNoCache}
       />
 
-      <SheetSection text="Server & Router Terhubung" />
+      <SheetSection text="Jaringan" />
       <SheetItem
         title="Deteksi jaringan otomatis"
-        sub={networkSummary || 'Pindai otomatis internet, proxy, dan router MiFi yang terhubung'}
+        sub={networkSummary || 'Pindai otomatis status internet dan proxy'}
         onClick={() => {
           onClose();
           onDetectNetwork();
         }}
-      />
-      <SheetItem
-        title="Konfigurasi Router (MiFi M6 Studio)"
-        value={prefs.routerHost}
-        sub="Atur Wi-Fi, APN, LAN & DHCP, perangkat, sinyal, dan keamanan router"
-        onClick={() => {
-          onClose();
-          onOpenMifiStudio();
-        }}
-      />
-      <SheetItem
-        title="Alamat router / server"
-        value={prefs.routerHost}
-        onClick={onEditRouterHost}
       />
 
       <SheetSection text="Pemeriksaan" />

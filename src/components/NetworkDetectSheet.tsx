@@ -1,20 +1,11 @@
 import React from 'react';
-import { Globe, RefreshCw, Router, ShieldCheck, Wifi } from 'lucide-react';
+import { Globe, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Sheet, SheetNote, SheetSection } from './Sheet';
-
-export interface DetectedRouter {
-  host: string;
-  reachable: boolean;
-  isMiFiApi: boolean;
-  label: string;
-  latencyMs: number;
-}
 
 export interface NetworkDetectResult {
   proxy: { url: string; reachable: boolean };
   internet: { online: boolean; ip?: string; location?: string; isJakarta?: boolean };
   interfaces: Array<{ name: string; address: string; subnet: string }>;
-  routers: DetectedRouter[];
   recommendedRoute: 'PROXY' | 'DIRECT';
   detectedAt: number;
 }
@@ -23,38 +14,28 @@ interface NetworkDetectSheetProps {
   open: boolean;
   scanning: boolean;
   result: NetworkDetectResult | null;
-  activeRouterHost: string;
   onClose: () => void;
   onRescan: () => void;
-  onSelectRouter: (host: string, openConfig: boolean) => void;
-  onEditRouterHost: () => void;
   onEditProxy: () => void;
-  onOpenMifiStudio: (host: string, route?: string) => void;
 }
 
 export const NetworkDetectSheet: React.FC<NetworkDetectSheetProps> = ({
   open,
   scanning,
   result,
-  activeRouterHost,
   onClose,
   onRescan,
-  onSelectRouter,
-  onEditRouterHost,
   onEditProxy,
-  onOpenMifiStudio,
 }) => {
-  const reachableRouters = result?.routers.filter((r) => r.reachable) ?? [];
-
   return (
     <Sheet open={open} title="Deteksi jaringan otomatis" onClose={onClose}>
       <div className="flex items-center justify-between gap-2 pb-2">
         <div className="text-[12px] text-[#8E8E93]">
           {scanning
-            ? 'Memindai internet, proxy, dan router terhubung…'
+            ? 'Memindai internet dan proxy…'
             : result
               ? `Pemindaian terakhir: ${new Date(result.detectedAt).toLocaleTimeString('id-ID')}`
-              : 'Ketuk Pindai untuk mendeteksi jaringan dan router'}
+              : 'Ketuk Pindai untuk mendeteksi jaringan dan proxy'}
         </div>
         <button
           type="button"
@@ -120,124 +101,6 @@ export const NetworkDetectSheet: React.FC<NetworkDetectSheetProps> = ({
         </button>
       </div>
 
-      {/* Connected servers / routers */}
-      <SheetSection text="Server & router terhubung" />
-      {reachableRouters.length > 0 ? (
-        <div className="space-y-2 pb-2">
-          {reachableRouters.map((router) => (
-            <div
-              key={router.host}
-              className="rounded-[14px] bg-[#2C2C2E] px-3.5 py-3 border border-[#38383A]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Router className="w-5 h-5 text-[#30D158] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold text-white font-mono truncate">
-                      {router.host}
-                    </div>
-                    <div className="text-[12px] text-[#8E8E93] tabular-nums">
-                      {router.label} · {router.latencyMs} ms
-                    </div>
-                  </div>
-                </div>
-                {router.isMiFiApi ? (
-                  <span className="text-[11px] font-semibold text-[#30D158] bg-[#30D158]/15 px-2 py-0.5 rounded-md shrink-0">
-                    MiFi M6
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-semibold text-[#0A84FF] bg-[#0A84FF]/15 px-2 py-0.5 rounded-md shrink-0">
-                    Gateway
-                  </span>
-                )}
-              </div>
-              <div className="mt-2.5 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onSelectRouter(router.host, true);
-                  }}
-                  className="flex-1 rounded-xl bg-[#0A84FF] px-3 py-2 text-[13px] font-semibold text-white hover:bg-[#0A84FF]/90 cursor-pointer"
-                >
-                  Konfigurasi Router
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectRouter(router.host, false);
-                  }}
-                  className="rounded-xl bg-[#3A3A3C] px-3 py-2 text-[13px] font-medium text-white hover:bg-[#48484A] cursor-pointer"
-                >
-                  Jadikan default
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="rounded-[14px] bg-[#2C2C2E] px-3.5 py-3 mb-2">
-          <div className="flex items-start gap-2.5">
-            <Wifi className="w-5 h-5 text-[#8E8E93] shrink-0 mt-0.5" />
-            <div>
-              <div className="text-[14px] font-medium text-white">
-                {scanning
-                  ? 'Sedang mencari gateway router…'
-                  : 'Belum ada router MiFi/gateway lokal terdeteksi'}
-              </div>
-              <div className="text-[12px] text-[#8E8E93] mt-0.5 leading-relaxed">
-                Pastikan host server/perangkat ini berada di jaringan Wi-Fi yang sama dengan router, atau masukkan alamat router secara manual.
-              </div>
-            </div>
-          </div>
-          <div className="mt-2.5 flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenMifiStudio(activeRouterHost);
-              }}
-              className="flex-1 rounded-xl bg-[#0A84FF] px-3 py-2 text-[13px] font-semibold text-white hover:bg-[#0A84FF]/90 cursor-pointer"
-            >
-              Buka MiFi Manager ({activeRouterHost})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onEditRouterHost();
-              }}
-              className="rounded-xl bg-[#3A3A3C] px-3 py-2 text-[13px] font-medium text-white hover:bg-[#48484A] cursor-pointer"
-            >
-              Ubah IP
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Quick configuration paths */}
-      <SheetSection text="Jalur konfigurasi cepat" />
-      <div className="grid grid-cols-2 gap-2 pb-2">
-        {[
-          { label: 'Wi-Fi & Hotspot', route: '/settings/wifi' },
-          { label: 'APN & Seluler', route: '/settings/apn' },
-          { label: 'LAN & DHCP', route: '/settings/lan' },
-          { label: 'M6 Studio', route: '/studio' },
-        ].map((item) => (
-          <button
-            key={item.route}
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenMifiStudio(activeRouterHost, item.route);
-            }}
-            className="rounded-[12px] bg-[#2C2C2E] px-3 py-2.5 text-left text-[13px] font-medium text-white hover:bg-[#3A3A3C] transition-colors cursor-pointer"
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
       {result && result.interfaces.length > 0 ? (
         <>
           <SheetSection text="Antarmuka jaringan server" />
@@ -253,7 +116,7 @@ export const NetworkDetectSheet: React.FC<NetworkDetectSheetProps> = ({
         </>
       ) : null}
 
-      <SheetNote text="Rute yang disarankan otomatis didasarkan pada ketersediaan proxy saat pemindaian. Di aplikasi Android, koneksi ke router MiFi dikirim langsung; di web melalui jalur lokal." />
+      <SheetNote text="Rute yang disarankan otomatis didasarkan pada ketersediaan proxy saat pemindaian." />
     </Sheet>
   );
 };

@@ -1,5 +1,5 @@
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
-import { NetworkDetectResult, DetectedRouter } from '../components/NetworkDetectSheet';
+import { NetworkDetectResult } from '../components/NetworkDetectSheet';
 import { APP_VERSION, ExtHit, Route } from '../types';
 import { escapeHtml, patchHtmlDocument } from './htmlBridge';
 
@@ -788,58 +788,13 @@ export async function checkEgressApi(proxyUrl: string): Promise<{
   };
 }
 
-async function probeRouterDirect(host: string): Promise<DetectedRouter | null> {
-  const started = Date.now();
-  try {
-    const res = await nativeHttpRequest({
-      url: `http://${host}/himiapi/json`,
-      method: 'POST',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        'Content-Type': 'application/json;charset=UTF-8',
-      },
-      body: JSON.stringify({ cmdid: 'getallstatus', sessionId: '' }),
-      timeoutMs: 1400,
-    });
-    const isMiFiApi =
-      res.text.includes('"reply"') || res.text.includes('SessionOut') || res.text.includes('cmdid');
-    return {
-      host,
-      reachable: true,
-      isMiFiApi,
-      label: isMiFiApi ? 'Router MiFi M6 (API terdeteksi)' : 'Server / Gateway HTTP aktif',
-      latencyMs: Date.now() - started,
-    };
-  } catch {
-    try {
-      await nativeHttpRequest({
-        url: `http://${host}/`,
-        method: 'GET',
-        timeoutMs: 1100,
-      });
-      return {
-        host,
-        reachable: true,
-        isMiFiApi: false,
-        label: 'Server / Gateway HTTP aktif',
-        latencyMs: Date.now() - started,
-      };
-    } catch {
-      return null;
-    }
-  }
-}
-
-export async function detectNetworkApi(
-  proxyUrl: string,
-  customRouterHost: string
-): Promise<NetworkDetectResult> {
+export async function detectNetworkApi(proxyUrl: string): Promise<NetworkDetectResult> {
   if (!isNativeCapacitor()) {
     try {
       const resp = await fetch('/api/network/detect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ proxyUrl, customRouterHost }),
+        body: JSON.stringify({ proxyUrl }),
       });
       const parsed = await readJsonSafe<NetworkDetectResult>(resp);
       if (parsed.ok && resp.ok) return parsed.data;
@@ -848,17 +803,7 @@ export async function detectNetworkApi(
     }
   }
 
-  const candidateSet = new Set<string>();
-  const cleanCustom = customRouterHost
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/[/#?].*$/, '');
-  if (cleanCustom) candidateSet.add(cleanCustom);
-  ['192.168.100.1', '192.168.8.1', '192.168.1.1', '192.168.0.1', '192.168.43.1', '10.0.0.1'].forEach(
-    (h) => candidateSet.add(h)
-  );
-
-  const [proxyReachable, internet, probed] = await Promise.all([
+  const [proxyReachable, internet] = await Promise.all([
     proxyUrl ? checkProxyReachableApi(proxyUrl) : Promise.resolve(false),
     checkEgressApi(proxyUrl).then((res) =>
       res.ip
@@ -870,18 +815,12 @@ export async function detectNetworkApi(
           }
         : { online: false }
     ),
-    Promise.all(Array.from(candidateSet).map((h) => probeRouterDirect(h))),
   ]);
-
-  const routers = probed
-    .filter((r): r is DetectedRouter => Boolean(r))
-    .sort((a, b) => Number(b.isMiFiApi) - Number(a.isMiFiApi) || a.latencyMs - b.latencyMs);
 
   return {
     proxy: { url: proxyUrl, reachable: proxyReachable },
     internet,
     interfaces: [],
-    routers,
     recommendedRoute: proxyReachable ? 'PROXY' : 'DIRECT',
     detectedAt: Date.now(),
   };
