@@ -75,6 +75,39 @@ function getProxyHttpPlugin(): ProxyHttpPlugin | null {
   }
 }
 
+const PROXY_PLUGIN_TIMEOUT_MS = 2500;
+// Override proxy WebView hanya dibersihkan bila kita sendiri yang memasangnya.
+let proxyOverrideActive = false;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** Membersihkan override proxy WebView tanpa pernah memblokir navigasi. */
+async function clearProxyOverrideSafe(): Promise<void> {
+  if (!proxyOverrideActive) return;
+  const plugin = getProxyHttpPlugin();
+  proxyOverrideActive = false;
+  if (!plugin) return;
+  try {
+    await withTimeout(plugin.clearProxy(), PROXY_PLUGIN_TIMEOUT_MS, 'clearProxy timeout');
+  } catch {
+    // galat/timeout tidak boleh menggagalkan permintaan
+  }
+}
+
 function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!raw || typeof raw !== 'object') return out;
@@ -434,13 +467,7 @@ async function requestForRoute(
   try {
     return await nativeHttpRequest(options);
   } catch (error) {
-    if (options.proxyUrl && isNativeCapacitor()) {
-      try {
-        await getProxyHttpPlugin()?.clearProxy();
-      } catch {
-        // abaikan galat saat membersihkan proxy
-      }
-    }
+    if (options.proxyUrl && isNativeCapacitor()) await clearProxyOverrideSafe();
     throw error;
   }
 }
@@ -482,13 +509,19 @@ async function nativeDirectBrowse(
         throw new Error('Dukungan proxy native tidak tersedia. Perbarui aplikasi untuk memakai proxy.');
       }
       try {
-        await proxyHttp.setProxy({ proxyUrl: payload.proxyUrl });
+        await withTimeout(
+          proxyHttp.setProxy({ proxyUrl: payload.proxyUrl }),
+          PROXY_PLUGIN_TIMEOUT_MS,
+          'Proxy WebView tidak merespons.'
+        );
+        proxyOverrideActive = true;
       } catch (error) {
-        await proxyHttp.clearProxy().catch(() => undefined);
+        proxyOverrideActive = true; // pastikan dibersihkan
+        await clearProxyOverrideSafe();
         throw error;
       }
-    } else if (proxyHttp) {
-      await proxyHttp.clearProxy().catch(() => undefined);
+    } else {
+      await clearProxyOverrideSafe();
     }
   }
 
@@ -803,19 +836,20 @@ export async function detectNetworkApi(proxyUrl: string): Promise<NetworkDetectR
     }
   }
 
-  const [proxyReachable, internet] = await Promise.all([
+  // Status "online" harus dari koneksi langsung. Sebelumnya dihitung lewat proxy, sehingga proxy
+  // yang mati (mis. Orbot belum jalan) membuat aplikasi tampak tidak punya internet sama sekali.
+  const [proxyReachable, direct] = await Promise.all([
     proxyUrl ? checkProxyReachableApi(proxyUrl) : Promise.resolve(false),
-    checkEgressApi(proxyUrl).then((res) =>
-      res.ip
-        ? {
-            online: true,
-            ip: res.ip,
-            location: res.location,
-            isJakarta: res.isJakarta,
-          }
-        : { online: false }
-    ),
+    checkEgressApi(''),
   ]);
+  const viaProxy = proxyReachable && proxyUrl ? await checkEgressApi(proxyUrl) : null;
+  const shown = viaProxy?.ip ? viaProxy : direct;
+  const internet = {
+    online: Boolean(direct.ip || viaProxy?.ip),
+    ip: shown.ip,
+    location: shown.location,
+    isJakarta: shown.isJakarta,
+  };
 
   return {
     proxy: { url: proxyUrl, reachable: proxyReachable },

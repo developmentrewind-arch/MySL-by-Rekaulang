@@ -34,7 +34,7 @@ g.Capacitor = {
   },
 };
 
-const { browsePageApi, checkProxyReachableApi, nativeHttpRequest } = await import(
+const { browsePageApi, checkProxyReachableApi, detectNetworkApi, nativeHttpRequest } = await import(
   '../src/lib/nativeApi.ts'
 );
 
@@ -108,7 +108,8 @@ test('permintaan langsung memakai CapacitorHttp resmi dan mengembalikan URL akhi
   assert.equal(directRequestCalls.length, 1);
   assert.equal((directRequestCalls[0].headers as Record<string, string>)['User-Agent'], 'ModeSL test');
   assert.equal(proxyRequestCalls.length, 0);
-  assert.equal(clearProxyCalls, 1);
+  // Tidak ada override proxy yang dipasang aplikasi, jadi tidak ada yang perlu dibersihkan.
+  assert.equal(clearProxyCalls, 0);
 });
 
 test('permintaan lewat SOCKS memakai proxy native yang dikonfigurasi', async () => {
@@ -182,4 +183,51 @@ test('kegagalan permintaan proxy membersihkan override WebView sebelum galat dil
   proxyRequestError = new Error('proxy connection failed');
   await assert.rejects(browsePageApi(payload({ route: 'PROXY', strictProxy: true })), /proxy connection failed/);
   assert.equal(clearProxyCalls >= 1, true);
+});
+
+test('navigasi langsung tidak pernah menunggu clearProxy yang menggantung', async () => {
+  await browsePageApi(payload({ route: 'PROXY', strictProxy: true })); // memasang override
+  handlers.ProxyHttp.clearProxy = () => new Promise(() => undefined); // listener WebView tidak pernah terpanggil
+  const started = Date.now();
+  const response = await browsePageApi(payload({ route: 'DIRECT' }));
+  assert.equal(response.usedRoute, 'DIRECT');
+  assert.equal(response.html.includes('direct'), true);
+  assert.equal(Date.now() - started < 4000, true);
+});
+
+test('status online dihitung dari koneksi langsung walau proxy mati', async () => {
+  probeResult = false; // Orbot tidak berjalan
+  handlers.CapacitorHttp.request = (options) => {
+    directRequestCalls.push(options);
+    return {
+      status: 200,
+      url: String(options.url),
+      headers: { 'content-type': 'application/json' },
+      data: JSON.stringify({ ip: '36.1.2.3', city: 'Banjarmasin', region: 'South Kalimantan', country_name: 'Indonesia' }),
+    };
+  };
+  const result = await detectNetworkApi('socks5://127.0.0.1:9050');
+  assert.equal(result.proxy.reachable, false);
+  assert.equal(result.internet.online, true);
+  assert.equal(result.internet.ip, '36.1.2.3');
+  assert.equal(result.recommendedRoute, 'DIRECT');
+  assert.equal(proxyRequestCalls.length, 0);
+});
+
+test('bila proxy aktif, IP yang ditampilkan adalah IP keluar proxy dan online tetap benar', async () => {
+  probeResult = true;
+  const json = (ip: string, city: string) =>
+    JSON.stringify({ ip, city, region: 'Jakarta', country_name: 'Indonesia' });
+  handlers.CapacitorHttp.request = (options) => ({
+    status: 200, url: String(options.url), headers: {}, data: json('36.1.2.3', 'Banjarmasin'),
+  });
+  handlers.ProxyHttp.request = (options) => {
+    proxyRequestCalls.push(options);
+    return { status: 200, headers: {}, data: json('103.9.9.9', 'Jakarta') };
+  };
+  const result = await detectNetworkApi('socks5://127.0.0.1:9050');
+  assert.equal(result.internet.online, true);
+  assert.equal(result.internet.ip, '103.9.9.9');
+  assert.equal(result.internet.isJakarta, true);
+  assert.equal(result.recommendedRoute, 'PROXY');
 });

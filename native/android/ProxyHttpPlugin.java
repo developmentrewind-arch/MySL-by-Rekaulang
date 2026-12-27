@@ -1,5 +1,7 @@
 package com.reka.modesl;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
 import androidx.webkit.ProxyConfig;
 import androidx.webkit.ProxyController;
@@ -22,10 +24,26 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "ProxyHttp")
 public class ProxyHttpPlugin extends Plugin {
     private static final Executor DIRECT_EXECUTOR = Runnable::run;
+    private static final long WEBVIEW_CALLBACK_FALLBACK_MS = 1500;
+
+    /**
+     * Listener ProxyController bisa tidak terpanggil pada sebagian WebView. Tanpa cadangan ini,
+     * pemanggil JavaScript menunggu selamanya dan seluruh navigasi tampak "tidak ada internet".
+     * Pemanggilan pertama (listener atau pewaktu) yang menang; sisanya diabaikan.
+     */
+    private static Runnable resolveOnce(PluginCall call, AtomicBoolean done) {
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (done.compareAndSet(false, true)) call.resolve();
+        }, WEBVIEW_CALLBACK_FALLBACK_MS);
+        return () -> {
+            if (done.compareAndSet(false, true)) call.resolve();
+        };
+    }
 
     @PluginMethod
     public void probe(PluginCall call) {
@@ -48,6 +66,7 @@ public class ProxyHttpPlugin extends Plugin {
 
     @PluginMethod
     public void setProxy(PluginCall call) {
+        AtomicBoolean done = new AtomicBoolean(false);
         try {
             ProxyEndpoint endpoint = ProxyEndpoint.parse(call.getString("proxyUrl"));
             if (endpoint.scheme.equals("https")) {
@@ -62,18 +81,21 @@ public class ProxyHttpPlugin extends Plugin {
             ProxyController.getInstance().setProxyOverride(
                 builder.build(),
                 DIRECT_EXECUTOR,
-                call::resolve
+                resolveOnce(call, done)
             );
         } catch (Exception exception) {
+            done.set(true);
             call.reject("Tidak dapat mengaktifkan proxy pada WebView.", exception);
         }
     }
 
     @PluginMethod
     public void clearProxy(PluginCall call) {
+        AtomicBoolean done = new AtomicBoolean(false);
         try {
-            ProxyController.getInstance().clearProxyOverride(DIRECT_EXECUTOR, call::resolve);
+            ProxyController.getInstance().clearProxyOverride(DIRECT_EXECUTOR, resolveOnce(call, done));
         } catch (Exception exception) {
+            done.set(true);
             call.reject("Tidak dapat menonaktifkan proxy pada WebView.", exception);
         }
     }
