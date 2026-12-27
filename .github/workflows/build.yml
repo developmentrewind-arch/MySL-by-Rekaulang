@@ -66,6 +66,11 @@ jobs:
     needs: web
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # Hanya satu build rilis berjalan pada satu waktu. Build yang sedang berjalan tidak dibatalkan;
+    # antrean hanya menyimpan yang terbaru. Rilis tidak akan saling menimpa atau selesai tidak berurutan.
+    concurrency:
+      group: release-apk
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
@@ -320,4 +325,26 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --title "ModeSL by Reka $TAG" \
               --notes "$NOTES"
+          fi
+
+      - name: Jadikan rilis ini yang terbaru dan hapus rilis build lama
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Rilis yang baru dibuat selalu ditandai "Latest".
+          gh release edit "$TAG" --latest
+
+          # Hapus rilis build otomatis (vX.Y.Z-build.N) yang nomor build-nya lebih lama,
+          # beserta tag-nya, agar tidak ada rilis yang tumpang tindih.
+          if [[ "$TAG" =~ -build\.([0-9]+)$ ]]; then
+            CURRENT="${BASH_REMATCH[1]}"
+            gh release list --limit 200 --json tagName --jq '.[].tagName' \
+              | while read -r OLD; do
+                  if [[ "$OLD" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-build\.([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -lt "$CURRENT" ]; then
+                    echo "Menghapus rilis lama: $OLD"
+                    gh release delete "$OLD" --cleanup-tag --yes || echo "::warning::Gagal menghapus $OLD"
+                  fi
+                done
           fi
