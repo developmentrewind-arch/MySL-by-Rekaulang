@@ -1,4 +1,4 @@
-import { DEFAULT_PROXY, PrefsData } from '../types';
+import { DEFAULT_PROXY, LEGACY_DEFAULT_PROXY, PrefsData } from '../types';
 
 const STORAGE_KEY = 'modesl_prefs';
 
@@ -33,6 +33,8 @@ export function loadPrefs(): PrefsData {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw) as Partial<PrefsData>;
+    // Bawaan lama (Orbot) diganti mode otomatis; proxy lokal tetap dicoba lebih dulu secara otomatis.
+    if (parsed.proxyUrl === LEGACY_DEFAULT_PROXY) parsed.proxyUrl = DEFAULT_PROXY;
     return { ...DEFAULT_PREFS, ...parsed };
   } catch {
     return { ...DEFAULT_PREFS };

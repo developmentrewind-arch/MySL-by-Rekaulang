@@ -67,7 +67,7 @@ export const SuperUserSheet: React.FC<SuperUserSheetProps> = ({
       <SheetSection text="Jaringan" />
       <SheetItem
         title="Preset proxy"
-        value={prefs.proxyUrl}
+        value={prefs.proxyUrl === 'auto' ? 'Otomatis (gratis)' : prefs.proxyUrl}
         onClick={onPickProxyPreset}
       />
       <SheetItem title="Alamat proxy kustom" onClick={onEditCustomProxy} />

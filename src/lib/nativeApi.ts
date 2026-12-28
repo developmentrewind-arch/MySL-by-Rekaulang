@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { AUTO_PROXY, createAutoProxyResolver } from './autoProxy';
 import { NetworkDetectResult } from '../components/NetworkDetectSheet';
 import { APP_VERSION, ExtHit, Route } from '../types';
 import { escapeHtml, patchHtmlDocument } from './htmlBridge';
@@ -106,6 +107,105 @@ async function clearProxyOverrideSafe(): Promise<void> {
   } catch {
     // galat/timeout tidak boleh menggagalkan permintaan
   }
+}
+
+const WEB_DEFAULT_PROXY = 'socks5://127.0.0.1:9050';
+const AUTO_PROXY_STORAGE_KEY = 'modesl_auto_proxy';
+
+function ipFromJson(res: { status: number; text: string }): string | null {
+  if (res.status !== 200) return null;
+  try {
+    const ip = String((JSON.parse(res.text) as { ip?: unknown }).ip ?? '').trim();
+    return /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || /^[0-9a-f:]{3,45}$/i.test(ip) ? ip : null;
+  } catch {
+    return null;
+  }
+}
+
+const autoProxy = createAutoProxyResolver({
+  fetchText: async (url, timeoutMs) => {
+    const res = await nativeHttpRequest({ url, timeoutMs, headers: { Accept: 'text/plain,*/*' } });
+    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+    return res.text;
+  },
+  probe: async (proxyUrl, timeoutMs) => {
+    const plugin = getProxyHttpPlugin();
+    if (!plugin) return false;
+    try {
+      const result = await withTimeout(
+        plugin.probe({ proxyUrl, timeoutMs }),
+        timeoutMs + 1500,
+        'probe timeout'
+      );
+      return Boolean(result.reachable);
+    } catch {
+      return false;
+    }
+  },
+  verify: async (proxyUrl, timeoutMs) =>
+    ipFromJson(
+      await nativeHttpRequest({
+        url: 'https://api.ipify.org?format=json',
+        proxyUrl,
+        timeoutMs,
+        headers: { Accept: 'application/json' },
+      })
+    ),
+  directIp: async () =>
+    ipFromJson(
+      await nativeHttpRequest({
+        url: 'https://api.ipify.org?format=json',
+        timeoutMs: 6000,
+        headers: { Accept: 'application/json' },
+      })
+    ),
+  now: () => Date.now(),
+  load: () => {
+    try {
+      const raw = localStorage.getItem(AUTO_PROXY_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  },
+  save: (value) => {
+    try {
+      if (value) localStorage.setItem(AUTO_PROXY_STORAGE_KEY, JSON.stringify(value));
+      else localStorage.removeItem(AUTO_PROXY_STORAGE_KEY);
+    } catch {
+      // abaikan galat penyimpanan
+    }
+  },
+  random: Math.random,
+});
+
+/**
+ * Menyelesaikan nilai pengaturan proxy menjadi URL proxy nyata. Nilai "auto" dicari dan diverifikasi
+ * otomatis (proxy lokal, lalu proxy gratis publik hanya untuk tujuan HTTPS). Hasil kosong berarti
+ * tidak ada proxy yang berfungsi, dan pemanggil memakai koneksi langsung.
+ */
+export async function resolveProxyUrl(
+  proxyUrl: string,
+  options: { allowFree: boolean; signal?: AbortSignal } = { allowFree: true }
+): Promise<string> {
+  if (proxyUrl !== AUTO_PROXY) return proxyUrl;
+  if (!isNativeCapacitor() || !getProxyHttpPlugin()) return '';
+  return autoProxy.resolve(options);
+}
+
+/** Menandai proxy otomatis yang gagal dipakai agar tidak dipilih lagi. */
+export function reportProxyFailure(proxyUrl: string | undefined): void {
+  if (proxyUrl && autoProxy.peek()?.url === proxyUrl) autoProxy.markBad(proxyUrl);
+}
+
+/** Proxy otomatis sudah pernah ditemukan dan terverifikasi (dipakai untuk pesan status UI). */
+export function hasAutoProxy(): boolean {
+  return autoProxy.peek() !== null;
+}
+
+/** Server web (mode pengembangan) tidak mengenal "auto"; pakai proxy lokal bawaan lama. */
+function webProxy(proxyUrl: string): string {
+  return proxyUrl === AUTO_PROXY ? WEB_DEFAULT_PROXY : proxyUrl;
 }
 
 function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
@@ -467,7 +567,10 @@ async function requestForRoute(
   try {
     return await nativeHttpRequest(options);
   } catch (error) {
-    if (options.proxyUrl && isNativeCapacitor()) await clearProxyOverrideSafe();
+    if (options.proxyUrl && isNativeCapacitor()) {
+      reportProxyFailure(options.proxyUrl);
+      await clearProxyOverrideSafe();
+    }
     throw error;
   }
 }
@@ -487,12 +590,22 @@ async function nativeDirectBrowse(
   let usedRoute: Route = payload.route === 'PROXY' ? 'PROXY' : 'DIRECT';
   let proxyFallback = false;
 
+  let routeProxyUrl = payload.proxyUrl;
   if (usedRoute === 'PROXY') {
-    const reachable = await checkProxyReachableApi(payload.proxyUrl);
+    // "auto" dicari dan diverifikasi sungguhan; proxy gratis hanya untuk tujuan HTTPS.
+    routeProxyUrl = await resolveProxyUrl(payload.proxyUrl, {
+      allowFree: parsed.protocol === 'https:',
+      signal,
+    });
+    const reachable = routeProxyUrl
+      ? payload.proxyUrl === AUTO_PROXY || (await checkProxyReachableApi(routeProxyUrl))
+      : false;
     if (!reachable) {
       if (payload.strictProxy) {
         const err = new Error(
-          'Proxy wajib aktif tetapi tidak terjangkau. Di Android, aktifkan aplikasi proxy/VPN (Orbot/WARP) atau matikan mode wajib proxy.'
+          payload.proxyUrl === AUTO_PROXY
+            ? 'Mode wajib proxy aktif, tetapi tidak ada proxy yang berfungsi saat ini. Matikan mode wajib proxy untuk memakai koneksi langsung.'
+            : 'Proxy wajib aktif tetapi tidak terjangkau. Di Android, aktifkan aplikasi proxy/VPN (Orbot/WARP) atau matikan mode wajib proxy.'
         ) as Error & { code?: string };
         err.code = 'PROXY_UNREACHABLE';
         throw err;
@@ -510,13 +623,14 @@ async function nativeDirectBrowse(
       }
       try {
         await withTimeout(
-          proxyHttp.setProxy({ proxyUrl: payload.proxyUrl }),
+          proxyHttp.setProxy({ proxyUrl: routeProxyUrl }),
           PROXY_PLUGIN_TIMEOUT_MS,
           'Proxy WebView tidak merespons.'
         );
         proxyOverrideActive = true;
       } catch (error) {
         proxyOverrideActive = true; // pastikan dibersihkan
+        reportProxyFailure(routeProxyUrl);
         await clearProxyOverrideSafe();
         throw error;
       }
@@ -546,7 +660,7 @@ async function nativeDirectBrowse(
     timeoutMs: 18000,
     signal,
     binary: looksBinaryImage,
-    proxyUrl: usedRoute === 'PROXY' ? payload.proxyUrl : undefined,
+    proxyUrl: usedRoute === 'PROXY' ? routeProxyUrl : undefined,
   });
 
   const finalUrl = upstream.url || parsed.toString();
@@ -569,7 +683,7 @@ async function nativeDirectBrowse(
         timeoutMs: 18000,
         signal,
         binary: true,
-        proxyUrl: usedRoute === 'PROXY' ? payload.proxyUrl : undefined,
+        proxyUrl: usedRoute === 'PROXY' ? routeProxyUrl : undefined,
       });
     }
     const b64 = upstream.base64 || '';
@@ -648,7 +762,7 @@ export async function browsePageApi(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, proxyUrl: webProxy(payload.proxyUrl) }),
       });
       const parsed = await readJsonSafe<BrowseResponsePayload>(resp);
       if (parsed.ok) {
@@ -673,7 +787,11 @@ export async function browsePageApi(
   return nativeDirectBrowse(payload, signal);
 }
 
-export async function checkProxyReachableApi(proxyUrl: string): Promise<boolean> {
+export async function checkProxyReachableApi(proxyUrlInput: string): Promise<boolean> {
+  if (proxyUrlInput === AUTO_PROXY && isNativeCapacitor()) {
+    return Boolean(await resolveProxyUrl(AUTO_PROXY, { allowFree: true }));
+  }
+  const proxyUrl = webProxy(proxyUrlInput);
   if (!isNativeCapacitor()) {
     try {
       const resp = await fetch('/api/proxy/test', {
@@ -722,12 +840,17 @@ export async function checkProxyReachableApi(proxyUrl: string): Promise<boolean>
   }
 }
 
-export async function checkEgressApi(proxyUrl: string): Promise<{
+export async function checkEgressApi(proxyUrlInput: string): Promise<{
   ip?: string;
   location?: string;
   isJakarta?: boolean;
   error?: string;
 }> {
+  let proxyUrl = webProxy(proxyUrlInput);
+  if (proxyUrlInput === AUTO_PROXY && isNativeCapacitor()) {
+    proxyUrl = await resolveProxyUrl(AUTO_PROXY, { allowFree: true });
+    if (!proxyUrl) return { error: 'Tidak ada proxy yang berfungsi saat ini.' };
+  }
   if (!isNativeCapacitor()) {
     try {
       const resp = await fetch('/api/egress', {
@@ -821,7 +944,8 @@ export async function checkEgressApi(proxyUrl: string): Promise<{
   };
 }
 
-export async function detectNetworkApi(proxyUrl: string): Promise<NetworkDetectResult> {
+export async function detectNetworkApi(proxyUrlInput: string): Promise<NetworkDetectResult> {
+  const proxyUrl = webProxy(proxyUrlInput);
   if (!isNativeCapacitor()) {
     try {
       const resp = await fetch('/api/network/detect', {
@@ -838,11 +962,19 @@ export async function detectNetworkApi(proxyUrl: string): Promise<NetworkDetectR
 
   // Status "online" harus dari koneksi langsung. Sebelumnya dihitung lewat proxy, sehingga proxy
   // yang mati (mis. Orbot belum jalan) membuat aplikasi tampak tidak punya internet sama sekali.
+  const effectiveProxy =
+    proxyUrlInput === AUTO_PROXY
+      ? await resolveProxyUrl(AUTO_PROXY, { allowFree: true })
+      : proxyUrlInput;
   const [proxyReachable, direct] = await Promise.all([
-    proxyUrl ? checkProxyReachableApi(proxyUrl) : Promise.resolve(false),
+    effectiveProxy
+      ? proxyUrlInput === AUTO_PROXY
+        ? Promise.resolve(true)
+        : checkProxyReachableApi(effectiveProxy)
+      : Promise.resolve(false),
     checkEgressApi(''),
   ]);
-  const viaProxy = proxyReachable && proxyUrl ? await checkEgressApi(proxyUrl) : null;
+  const viaProxy = proxyReachable && effectiveProxy ? await checkEgressApi(effectiveProxy) : null;
   const shown = viaProxy?.ip ? viaProxy : direct;
   const internet = {
     online: Boolean(direct.ip || viaProxy?.ip),
@@ -852,7 +984,7 @@ export async function detectNetworkApi(proxyUrl: string): Promise<NetworkDetectR
   };
 
   return {
-    proxy: { url: proxyUrl, reachable: proxyReachable },
+    proxy: { url: effectiveProxy || proxyUrlInput, reachable: proxyReachable },
     internet,
     interfaces: [],
     recommendedRoute: proxyReachable ? 'PROXY' : 'DIRECT',

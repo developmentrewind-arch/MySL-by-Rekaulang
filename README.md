@@ -10,6 +10,7 @@ Browser web ringan berbasis React + Express dengan tampilan gelap ala Safari.
 - **Tampilan pembaca & Bacakan halaman**: ekstraksi artikel untuk mode baca dan Text-to-Speech via Web Speech API.
 - **Ekstensi skrip pengguna**: 4 ekstensi bawaan, editor skrip kustom, serta pencarian & pemasangan skrip dari Greasy Fork.
 - **Akses otomatis & Mode Super User (dikunci PIN)**: aturan akses per situs (`Otomatis`, `Proxy`, `Langsung`), profil terisolasi (markah, riwayat, unduhan terpisah), pemeriksaan konektivitas proxy dan IP keluar, serta pilihan User-Agent.
+- **Proxy otomatis** (bawaan, tanpa konfigurasi): mencoba proxy lokal yang sedang berjalan (Orbot, Cloudflare WARP mode proxy, Clash/V2Ray) lebih dulu; bila tidak ada, mencari dan menguji proxy gratis publik, dan hanya memakainya untuk situs HTTPS. Bisa diganti ke alamat manual di Pengaturan → Alamat proxy.
 - **Proxy di APK Android**: permintaan halaman dan resource WebView mengikuti proxy SOCKS atau HTTP yang dipilih. Mode wajib proxy tidak beralih diam-diam ke koneksi langsung.
 
 ## Pengembangan & Build

@@ -17,6 +17,7 @@ import {
   checkEgressApi,
   checkForAppUpdateApi,
   checkProxyReachableApi,
+  hasAutoProxy,
   detectNetworkApi,
   fetchExtensionCodeApi,
   searchExtensionsApi,
@@ -345,9 +346,13 @@ export function App() {
     setTabs((prev) => prev.map((t) => (t.id === tabId ? updater(t) : t)));
   }, []);
 
-  const checkProxyReachable = useCallback(async (proxyUrl: string): Promise<boolean> => {
-    return checkProxyReachableApi(proxyUrl);
-  }, []);
+  const checkProxyReachable = useCallback(
+    async (proxyUrl: string): Promise<boolean> => {
+      if (proxyUrl === 'auto' && !hasAutoProxy()) snack('Mencari proxy gratis yang berfungsi…');
+      return checkProxyReachableApi(proxyUrl);
+    },
+    [snack]
+  );
 
   const go = useCallback(
     async (
@@ -405,7 +410,7 @@ export function App() {
           snack('Situs diblokir. Dialihkan otomatis lewat proxy.');
         } else {
           snack(
-            'Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.'
+            'Situs ini tampaknya diblokir dan belum ada proxy yang berfungsi. Coba lagi sebentar lagi.'
           );
         }
       }
@@ -533,7 +538,7 @@ export function App() {
             return;
           }
           snack(
-            'Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.'
+            'Situs ini tampaknya diblokir dan belum ada proxy yang berfungsi. Coba lagi sebentar lagi.'
           );
         } else if (effectiveUsedRoute === 'PROXY' && retried && looksBlocked) {
           // Even through proxy it's blocked: forget wrong learned rule
@@ -616,7 +621,7 @@ export function App() {
           targetRoute === 'PROXY'
             ? err instanceof Error && err.message
               ? err.message
-              : 'Gagal lewat proxy. Pastikan Orbot atau proxy Anda tersambung (Pengaturan → Akses otomatis).'
+              : 'Gagal lewat proxy. Tidak ada proxy yang berfungsi saat ini (Pengaturan → Akses otomatis).'
             : `Periksa koneksi internet. Bila situs diblokir, atur proxy di Pengaturan → Akses otomatis. (${
                 err instanceof Error ? err.message : 'Gagal memuat'
               })`;
@@ -971,11 +976,17 @@ export function App() {
       setModal({
         kind: 'prompt',
         title: 'Alamat proxy',
-        hint: 'socks5://127.0.0.1:9050',
+        hint: 'auto',
         initial: prefs.proxyUrl,
         message:
-          'Contoh: Orbot socks5://127.0.0.1:9050 · Cloudflare WARP (mode proxy) socks5://127.0.0.1:40000 · V2Ray atau Clash socks5://127.0.0.1:10808. Skema: socks5, socks4, http, https.',
+          'Ketik auto agar proxy dipilih otomatis (proxy lokal bila ada, lalu proxy gratis untuk situs HTTPS). Atau isi manual. Contoh: Orbot socks5://127.0.0.1:9050 · Cloudflare WARP (mode proxy) socks5://127.0.0.1:40000 · V2Ray atau Clash socks5://127.0.0.1:10808. Skema: socks5, socks4, http, https.',
         onOk: (val) => {
+          if (val.trim().toLowerCase() === 'auto') {
+            updatePref('proxyUrl', 'auto');
+            snack('Proxy otomatis aktif');
+            after?.();
+            return;
+          }
           try {
             const u = new URL(val);
             const scheme = u.protocol.replace(':', '');
@@ -1060,6 +1071,7 @@ export function App() {
       const strict = livePrefs.suStrictProxy;
       let proxyConfigured = false;
       try {
+        if (livePrefs.proxyUrl === 'auto') throw new Error('auto');
         const u = new URL(livePrefs.proxyUrl);
         const scheme = u.protocol.replace(':', '');
         const port = Number(u.port);
@@ -1069,7 +1081,7 @@ export function App() {
           port >= 1 &&
           port <= 65535;
       } catch {
-        proxyConfigured = false;
+        proxyConfigured = livePrefs.proxyUrl === 'auto';
       }
 
       if (strict && !proxyConfigured) {
@@ -1111,7 +1123,7 @@ export function App() {
         launch(true, `Profil ${profile.name} aktif; browser memakai proxy.`);
       } else if (strict) {
         snack(
-          `Mode wajib proxy aktif, tetapi proxy ${livePrefs.proxyUrl} tidak terjangkau. Profil ${profile.name} tidak dibuka.`
+          `Mode wajib proxy aktif, tetapi tidak ada proxy yang berfungsi. Profil ${profile.name} tidak dibuka.`
         );
       } else {
         launch(
@@ -1751,7 +1763,9 @@ export function App() {
           snack(
             ok
               ? 'Proxy aktif dan terjangkau'
-              : 'Proxy tidak terjangkau. Jalankan Orbot atau aplikasi proxy Anda.'
+              : prefsRef.current.proxyUrl === 'auto'
+                ? 'Tidak ada proxy yang berfungsi saat ini. Coba lagi sebentar lagi.'
+                : 'Proxy tidak terjangkau. Jalankan Orbot atau aplikasi proxy Anda, atau pilih mode Otomatis.'
           );
         }}
         onOpenRules={() => setRulesOpen(true)}

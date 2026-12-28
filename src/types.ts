@@ -106,7 +106,10 @@ export interface ExtHit {
 }
 
 export const APP_VERSION = '2.4.0';
-export const DEFAULT_PROXY = 'socks5://127.0.0.1:9050';
+export const AUTO_PROXY_VALUE = 'auto';
+/** Bawaan: proxy dicari dan diverifikasi otomatis (proxy lokal, lalu proxy gratis untuk HTTPS). */
+export const DEFAULT_PROXY = AUTO_PROXY_VALUE;
+export const LEGACY_DEFAULT_PROXY = 'socks5://127.0.0.1:9050';
 export const DEFAULT_SUPER_USER_PROFILE = 'modesl-superuser';
 
 export const ENGINES: Array<{ name: string; template: string }> = [
@@ -131,6 +134,7 @@ export const DESKTOP_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 export const PROXY_PRESETS: Array<{ name: string; url: string }> = [
+  { name: 'Otomatis (proxy gratis)', url: AUTO_PROXY_VALUE },
   { name: 'Orbot (Tor)', url: 'socks5://127.0.0.1:9050' },
   { name: 'Cloudflare WARP (mode proxy)', url: 'socks5://127.0.0.1:40000' },
   { name: 'Clash / V2Ray lokal', url: 'socks5://127.0.0.1:7890' },

@@ -74,7 +74,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       />
       <SheetItem
         title="Alamat proxy"
-        value={prefs.proxyUrl}
+        value={prefs.proxyUrl === 'auto' ? 'Otomatis (gratis)' : prefs.proxyUrl}
         onClick={onEditProxy}
       />
       <SheetItem title="Tes koneksi proxy" onClick={onTestProxy} />
@@ -89,7 +89,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       <SheetToggle
         title="Semua situs lewat proxy"
         checked={prefs.proxyAll}
-        sub="Mode Samar IP. Bila proxy mati, halaman tidak dimuat."
+        sub="Mode Samar IP. Bila tidak ada proxy yang berfungsi, halaman dimuat langsung."
         onChange={onToggleProxyAll}
       />
 
